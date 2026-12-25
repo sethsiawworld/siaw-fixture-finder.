@@ -44,14 +44,14 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <body>
 <main>
 <h1>SIAW FIXTURE FINDER</h1>
-<div class="sub">Fixture similarity scanner · Cross-league and cross-country search</div>
+<div class="sub">Same-league fixture similarity scanner</div>
 
 <section class="panel">
 <label for="scanDate">Choose fixture date</label>
 <input id="scanDate" type="date">
 <button id="scanBtn" style="width:100%">SCAN FIXTURES</button>
 <div id="status" class="status">Ready to scan.</div>
-<p class="small">Rules: same date · kickoff difference no more than 5 minutes · minimum combined name similarity 40%.</p>
+<p class="small">Rules: same date · same league · exact kickoff time · meaningful team-name similarity. Football and basketball fixtures are supported when supplied by the source.</p>
 </section>
 
 <section class="panel">
@@ -83,15 +83,14 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 
 <script>
 const ENDPOINT="/.netlify/functions/fixtures";
-const MIN_SCORE=40;
-const MAX_MINUTES=5;
 
 const $=id=>document.getElementById(id);
 const today=new Date();
+
 $("scanDate").value=[
-today.getFullYear(),
-String(today.getMonth()+1).padStart(2,"0"),
-String(today.getDate()).padStart(2,"0")
+ today.getFullYear(),
+ String(today.getMonth()+1).padStart(2,"0"),
+ String(today.getDate()).padStart(2,"0")
 ].join("-");
 
 let currentPairs=[];
@@ -101,6 +100,7 @@ function savedPairs(){
  try{return JSON.parse(localStorage.getItem("siawSavedPairs")||"[]")}
  catch(e){return []}
 }
+
 function updateSavedCount(){
  $("savedCount").textContent=savedPairs().length;
 }
@@ -116,9 +116,10 @@ function clean(s){
 }
 
 const generic=new Set([
-"fc","cf","sc","ac","club","football","soccer","team",
-"united","city","sport","sports","the","and","de","da",
-"di","of","al","el","as","afc","fk","sv","if","bk"
+ "fc","cf","sc","ac","club","football","soccer","team",
+ "united","city","sport","sports","the","and","de","da",
+ "di","of","al","el","as","afc","fk","sv","if","bk",
+ "bc","basketball","women","womens","men","mens"
 ]);
 
 function meaningful(s){
@@ -128,9 +129,12 @@ function meaningful(s){
 function editSimilarity(a,b){
  if(!a&&!b)return 100;
  if(!a||!b)return 0;
+
  let prev=Array.from({length:b.length+1},(_,i)=>i);
+
  for(let i=1;i<=a.length;i++){
   let curr=[i];
+
   for(let j=1;j<=b.length;j++){
    curr[j]=Math.min(
     curr[j-1]+1,
@@ -138,36 +142,57 @@ function editSimilarity(a,b){
     prev[j-1]+(a[i-1]===b[j-1]?0:1)
    );
   }
+
   prev=curr;
  }
- return Math.max(0,100*(1-prev[b.length]/Math.max(a.length,b.length)));
+
+ return Math.max(
+  0,
+  100*(1-prev[b.length]/Math.max(a.length,b.length))
+ );
 }
 
 function tokenSimilarity(a,b){
  const A=meaningful(a),B=meaningful(b);
+
  if(!A.length||!B.length)return 0;
+
  let matched=0;
  const used=new Set();
+
  for(const x of A){
   let best=-1,bestScore=0;
+
   B.forEach((y,i)=>{
    if(used.has(i))return;
+
    const score=editSimilarity(x,y);
-   if(score>bestScore){bestScore=score;best=i;}
+
+   if(score>bestScore){
+    bestScore=score;
+    best=i;
+   }
   });
-  if(best>=0&&bestScore>=65){
+
+  if(best>=0&&bestScore>=58){
    matched+=bestScore/100;
    used.add(best);
   }
  }
+
  return 100*matched/Math.max(A.length,B.length);
 }
 
 function spellingScore(a,b){
  const A=meaningful(a).join("");
  const B=meaningful(b).join("");
+
  if(!A||!B)return 0;
- return Math.max(editSimilarity(A,B),tokenSimilarity(a,b));
+
+ return Math.max(
+  editSimilarity(A,B),
+  tokenSimilarity(a,b)
+ );
 }
 
 function phoneticForm(s){
@@ -192,14 +217,20 @@ function phoneticForm(s){
 }
 
 function phoneticScore(a,b){
- const A=phoneticForm(a),B=phoneticForm(b);
+ const A=phoneticForm(a);
+ const B=phoneticForm(b);
+
  if(!A||!B)return 0;
- return Math.max(editSimilarity(A,B),tokenSimilarity(A,B));
+
+ return Math.max(
+  editSimilarity(A,B),
+  tokenSimilarity(a,b)
+ );
 }
 
 function transliterationForm(s){
  return clean(s)
- .replace(/kh/g,"h")
+ .replace(/kh/g,"k")
  .replace(/gh/g,"g")
  .replace(/dh/g,"d")
  .replace(/th/g,"t")
@@ -210,35 +241,92 @@ function transliterationForm(s){
  .replace(/aa/g,"a")
  .replace(/ee/g,"i")
  .replace(/ii/g,"i")
- .replace(/oo/g,"u")
  .replace(/y/g,"i")
  .replace(/w/g,"u")
- .replace(/h/g,"")
  .replace(/\s+/g,"");
 }
 
 function transliterationScore(a,b){
- const A=transliterationForm(a),B=transliterationForm(b);
+ const A=transliterationForm(a);
+ const B=transliterationForm(b);
+
  if(!A||!B)return 0;
- return Math.max(editSimilarity(A,B),tokenSimilarity(a,b));
+
+ return Math.max(
+  editSimilarity(A,B),
+  tokenSimilarity(a,b)
+ );
+}
+
+function acronym(s){
+ return meaningful(s).map(x=>x[0]).join("");
+}
+
+function teamEvidence(a,b){
+ const A=meaningful(a);
+ const B=meaningful(b);
+
+ if(!A.length||!B.length)return false;
+
+ const fullA=A.join("");
+ const fullB=B.join("");
+
+ // Exact names after removing generic club words.
+ if(fullA===fullB)return true;
+
+ // Recognise abbreviations such as TSU.
+ const acrA=acronym(a);
+ const acrB=acronym(b);
+
+ if(
+  (acrA.length>=2&&acrA===fullB)||
+  (acrB.length>=2&&acrB===fullA)
+ )return true;
+
+ // Recognise equivalent pronunciation/transliteration.
+ const phonA=phoneticForm(a);
+ const phonB=phoneticForm(b);
+
+ if(phonA&&phonA===phonB)return true;
+
+ const transA=transliterationForm(a);
+ const transB=transliterationForm(b);
+
+ if(transA&&transA===transB)return true;
+
+ // Fuzzy name evidence for spelling variations.
+ const spelling=spellingScore(a,b);
+ const pronunciation=phoneticScore(a,b);
+ const transliteration=transliterationScore(a,b);
+
+ return (
+  spelling>=58||
+  (pronunciation>=50&&transliteration>=50)
+ );
 }
 
 function compareTeam(a,b){
  const spelling=spellingScore(a,b);
  const pronunciation=phoneticScore(a,b);
  const transliteration=transliterationScore(a,b);
- const combined=spelling*.45+pronunciation*.35+transliteration*.20;
+
  return {
   spelling:Math.round(spelling),
   pronunciation:Math.round(pronunciation),
   transliteration:Math.round(transliteration),
-  total:Math.round(combined)
+  total:Math.round(
+   spelling*.45+
+   pronunciation*.35+
+   transliteration*.20
+  ),
+  evidence:teamEvidence(a,b)
  };
 }
 
 function bestFixtureMatch(a,b){
  const directHome=compareTeam(a.home,b.home);
  const directAway=compareTeam(a.away,b.away);
+
  const reverseHome=compareTeam(a.home,b.away);
  const reverseAway=compareTeam(a.away,b.home);
 
@@ -250,13 +338,16 @@ function bestFixtureMatch(a,b){
    score:Math.round(reverse),
    home:reverseHome,
    away:reverseAway,
+   valid:reverseHome.evidence&&reverseAway.evidence,
    direction:"Reversed home/away"
   };
  }
+
  return {
   score:Math.round(direct),
   home:directHome,
   away:directAway,
+  valid:directHome.evidence&&directAway.evidence,
   direction:"Direct home/away"
  };
 }
@@ -264,33 +355,78 @@ function bestFixtureMatch(a,b){
 function getFixtureData(item){
  const fixture=item.fixture||item;
  const teams=item.teams||{};
- const home=teams.home?.name||item.home_team||item.home||"";
- const away=teams.away?.name||item.away_team||item.away||"";
+
+ const home=
+  teams.home?.name||
+  item.home_team||
+  item.home||
+  "";
+
+ const away=
+  teams.away?.name||
+  item.away_team||
+  item.away||
+  "";
+
  const timestamp=fixture.timestamp
   ? Number(fixture.timestamp)*1000
-  : Date.parse(fixture.date||item.commence_time||item.date||"");
- const league=item.league||{};
+  : Date.parse(
+     fixture.date||
+     item.commence_time||
+     item.date||
+     ""
+    );
+
+ const league=item.league||item.competition||{};
+
+ const leagueName=
+  league.name||
+  item.competition_name||
+  item.league_name||
+  (typeof item.competition==="string"?item.competition:"")||
+  "";
+
+ const country=
+  league.country||
+  item.country||
+  "";
+
+ const sport=
+  item.sport_title||
+  item.sport||
+  item.sport_key||
+  league.sport||
+  "";
+
  return {
   home:String(home),
   away:String(away),
   timestamp,
-  league:league.name||item.competition||item.league_name||"Competition not supplied",
-  country:league.country||item.country||"",
+  league:String(leagueName),
+  leagueId:league.id||item.league_id||item.competition_id||"",
+  country:String(country),
+  sport:String(sport),
   raw:item
  };
 }
 
 function clock(ms){
  if(!Number.isFinite(ms))return "Time unavailable";
+
  return new Date(ms).toLocaleTimeString([],{
-  hour:"2-digit",minute:"2-digit",hour12:false
+  hour:"2-digit",
+  minute:"2-digit",
+  hour12:false
  });
 }
 
 function escapeHTML(s){
  return String(s).replace(/[&<>"']/g,c=>({
-  "&":"&amp;","<":"&lt;",">":"&gt;",
-  '"':"&quot;","'":"&#39;"
+  "&":"&amp;",
+  "<":"&lt;",
+  ">":"&gt;",
+  '"':"&quot;",
+  "'":"&#39;"
  }[c]));
 }
 
@@ -302,66 +438,127 @@ function band(score){
 }
 
 function renderPair(pair,index){
- const a=pair.a,b=pair.b,m=pair.match;
- const timeDiff=Math.round(pair.diff/60000);
+ const a=pair.a;
+ const b=pair.b;
+ const m=pair.match;
+
  return `
  <article class="result">
   <div class="score">${m.score}%</div>
   <span class="pill">${band(m.score)}</span>
-  <span class="pill">${timeDiff} minute${timeDiff===1?"":"s"} apart</span>
+  <span class="pill">Exact kickoff time</span>
+  <span class="pill">Same league</span>
+
   <div class="teams">${escapeHTML(a.home)} vs ${escapeHTML(a.away)}</div>
-  <div class="meta">${escapeHTML(a.league)} · ${escapeHTML(a.country)} · ${clock(a.timestamp)}</div>
+  <div class="meta">
+   ${escapeHTML(a.league)} · ${escapeHTML(a.country)} · ${clock(a.timestamp)}
+  </div>
+
   <hr>
+
   <div class="teams">${escapeHTML(b.home)} vs ${escapeHTML(b.away)}</div>
-  <div class="meta">${escapeHTML(b.league)} · ${escapeHTML(b.country)} · ${clock(b.timestamp)}</div>
+  <div class="meta">
+   ${escapeHTML(b.league)} · ${escapeHTML(b.country)} · ${clock(b.timestamp)}
+  </div>
+
   <div class="bars">
    <div class="bar">Home team<b>${m.home.total}%</b></div>
    <div class="bar">Away team<b>${m.away.total}%</b></div>
    <div class="bar">Combined<b>${m.score}%</b></div>
   </div>
+
   <div class="small">
    Home: spelling ${m.home.spelling}% · pronunciation ${m.home.pronunciation}% · transliteration ${m.home.transliteration}%
   </div>
+
   <div class="small" style="margin-top:5px">
    Away: spelling ${m.away.spelling}% · pronunciation ${m.away.pronunciation}% · transliteration ${m.away.transliteration}%
   </div>
+
   <div class="meta">${m.direction}</div>
+
   <div class="actions">
    <button class="secondary" onclick="savePair(${index})">Save pair</button>
   </div>
  </article>`;
 }
 
+function sameLeague(a,b){
+ const nameA=clean(a.league);
+ const nameB=clean(b.league);
+
+ if(!nameA||!nameB)return false;
+
+ // When both sources provide league IDs, use them only
+ // if they are from the same provider format.
+ // Across providers, compare competition names instead.
+ if(nameA!==nameB)return false;
+
+ const countryA=clean(a.country);
+ const countryB=clean(b.country);
+
+ if(countryA&&countryB&&countryA!==countryB)return false;
+
+ return true;
+}
+
 function findPairs(fixtures){
  const pairs=[];
+
  for(let i=0;i<fixtures.length;i++){
   for(let j=i+1;j<fixtures.length;j++){
-   const a=fixtures[i],b=fixtures[j];
+   const a=fixtures[i];
+   const b=fixtures[j];
+
    if(!Number.isFinite(a.timestamp)||!Number.isFinite(b.timestamp))continue;
-   const diff=Math.abs(a.timestamp-b.timestamp);
-   if(diff>MAX_MINUTES*60000)continue;
+
+   // Exact kickoff instant required.
+   if(a.timestamp!==b.timestamp)continue;
+
+   // Both fixtures must belong to the same competition.
+   if(!sameLeague(a,b))continue;
+
+   // Both teams must have meaningful matching evidence.
    const match=bestFixtureMatch(a,b);
-   if(match.score>=MIN_SCORE){
-    pairs.push({a,b,match,diff});
+
+   if(match.valid){
+    pairs.push({
+     a,
+     b,
+     match,
+     diff:0
+    });
    }
   }
  }
+
  pairs.sort((x,y)=>y.match.score-x.match.score);
+
  return pairs;
 }
 
 function savePair(index){
  const pair=currentPairs[index];
+
  if(!pair)return;
+
  const saved=savedPairs();
+
  const key=[
-  pair.a.home,pair.a.away,pair.b.home,pair.b.away,
-  pair.a.timestamp,pair.b.timestamp
+  pair.a.league,
+  pair.a.home,
+  pair.a.away,
+  pair.b.home,
+  pair.b.away,
+  pair.a.timestamp,
+  pair.b.timestamp
  ].join("|");
+
  if(saved.some(x=>x.key===key)){
   alert("This pair is already saved.");
   return;
  }
+
  saved.unshift({
   key,
   a:pair.a,
@@ -370,18 +567,23 @@ function savePair(index){
   diff:pair.diff,
   savedAt:new Date().toISOString()
  });
+
  localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+
  updateSavedCount();
  alert("Pair saved.");
 }
 
 function renderSaved(){
  const saved=savedPairs();
+
  $("savedResults").classList.remove("hidden");
+
  $("savedResults").innerHTML=saved.length
  ? saved.map((p,i)=>`
   <article class="result">
    <div class="score">${p.match.score}%</div>
+   <div class="pill">Same league · Exact kickoff</div>
    <div class="teams">${escapeHTML(p.a.home)} vs ${escapeHTML(p.a.away)}</div>
    <div class="meta">${escapeHTML(p.a.league)} · ${clock(p.a.timestamp)}</div>
    <hr>
@@ -394,8 +596,11 @@ function renderSaved(){
 
 function removeSaved(index){
  const saved=savedPairs();
+
  saved.splice(index,1);
+
  localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+
  updateSavedCount();
  renderSaved();
 }
@@ -407,17 +612,21 @@ function renderFixtures(fixtures){
  ? fixtures.map(f=>`
   <div style="padding:8px 0;border-bottom:1px solid #263550">
    <b>${escapeHTML(f.home)} vs ${escapeHTML(f.away)}</b>
-   <div class="meta">${escapeHTML(f.league)} · ${escapeHTML(f.country)} · ${clock(f.timestamp)}</div>
+   <div class="meta">
+    ${escapeHTML(f.league)} · ${escapeHTML(f.country)} · ${clock(f.timestamp)}
+   </div>
   </div>`).join("")
  : "No fixtures returned.";
 }
 
 async function scan(){
  const date=$("scanDate").value;
+
  if(!date){
   $("status").textContent="Please choose a date.";
   return;
  }
+
  $("scanBtn").disabled=true;
  $("status").textContent="Loading fixtures...";
  $("results").innerHTML='<div class="empty">Connecting to your fixture source...</div>';
@@ -427,34 +636,51 @@ async function scan(){
    `${ENDPOINT}?date=${encodeURIComponent(date)}`,
    {cache:"no-store"}
   );
-  if(!response.ok)throw new Error("Fixture service returned HTTP "+response.status);
+
+  if(!response.ok){
+   throw new Error("Fixture service returned HTTP "+response.status);
+  }
 
   const data=await response.json();
+
   const list=Array.isArray(data)?data:
    Array.isArray(data.response)?data.response:
    Array.isArray(data.data?.response)?data.data.response:
    Array.isArray(data.fixtures)?data.fixtures:null;
 
-  if(!list)throw new Error("The fixture response format was not recognised.");
+  if(!list){
+   throw new Error("The fixture response format was not recognised.");
+  }
 
   currentFixtures=list.map(getFixtureData)
-   .filter(f=>f.home&&f.away&&Number.isFinite(f.timestamp));
+   .filter(f=>
+    f.home&&
+    f.away&&
+    f.league&&
+    Number.isFinite(f.timestamp)
+   );
 
   $("fixtureCount").textContent=currentFixtures.length;
+
   renderFixtures(currentFixtures);
 
   currentPairs=findPairs(currentFixtures);
+
   $("pairCount").textContent=currentPairs.length;
 
   $("results").innerHTML=currentPairs.length
    ? currentPairs.map(renderPair).join("")
-   : '<div class="empty">No pairs met the 40% name-similarity and five-minute kickoff rules. This does not mean the fixture source has no matches.</div>';
+   : '<div class="empty">No matching pairs found. The scanner checked same-league fixtures with exactly matching kickoff times and meaningful team-name similarities.</div>';
 
   $("status").textContent=
    `Scan complete. Checked ${currentFixtures.length} fixtures.`;
+
  }catch(error){
   $("status").textContent="Could not complete scan: "+error.message;
-  $("results").innerHTML='<div class="empty">Please check your connection and try again. If this continues, we will inspect the fixture response.</div>';
+
+  $("results").innerHTML=
+   '<div class="empty">Please check your connection and try again. If this continues, we will inspect the fixture response.</div>';
+
  }finally{
   $("scanBtn").disabled=false;
  }
