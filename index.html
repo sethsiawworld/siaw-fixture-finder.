@@ -206,9 +206,7 @@ function clean(s){
 /* These are club labels, not identity-bearing team words. */
 const generic=new Set([
  "fc","cf","sc","ac","club","football","soccer","team",
- "the","afc","fk","sv","if","bk","bc",
- "w","women","woman","female","ladies",
- "m","men","man","male"
+ "the","afc","fk","sv","if","bk","bc"
 ]);
 
 /* Only well-established short forms are expanded. */
@@ -316,17 +314,6 @@ function wordMatch(a,b){
   return "spelling";
  }
 
- const shorter=a.length<=b.length?a:b;
- const longer=a.length>b.length?a:b;
-
- if(
-  shorter.length>=3 &&
-  longer.length>=6 &&
-  longer.startsWith(shorter)
- ){
-  return "abbreviation";
- }
-
  return "";
 }
 
@@ -366,7 +353,8 @@ function teamEvidence(a,b){
 
  if(!A.length||!B.length){
   return {
-   valid:false,review:false,
+   valid:false,
+   review:false,
    reason:"Missing or unusable team name"
   };
  }
@@ -376,7 +364,8 @@ function teamEvidence(a,b){
 
  if(fullA===fullB){
   return {
-   valid:true,review:false,
+   valid:true,
+   review:false,
    reason:"Identical normalized team name",
    methods:["exact"]
   };
@@ -387,7 +376,8 @@ function teamEvidence(a,b){
   (B.length>1&&acronym(B)===fullA)
  ){
   return {
-   valid:true,review:false,
+   valid:true,
+   review:false,
    reason:"Full team initials match the expanded name",
    methods:["abbreviation"]
   };
@@ -396,22 +386,36 @@ function teamEvidence(a,b){
  const methods=matchAllWords(A,B);
 
  if(methods){
+  const uncertain=methods.some(method=>
+   method==="pronunciation"||
+   method==="transliteration"
+  );
+
+  if(uncertain){
+   return {
+    valid:false,
+    review:true,
+    reason:"Pronunciation or transliteration similarity — manual confirmation required",
+    methods
+   };
+  }
+
   const types=[...new Set(methods)];
 
   const reason=types.length===1
    ?({
      "exact":"Exact meaningful words",
      "known abbreviation":"Recognised team abbreviation",
-     "pronunciation":"Pronunciation-compatible words",
-     "transliteration":"Transliteration-compatible words",
      "spelling":"Strong spelling correspondence",
      "abbreviation":"Abbreviated word correspondence"
     }[types[0]]||"Strong word correspondence")
    :"Multiple independent word correspondences";
 
   return {
-   valid:true,review:false,
-   reason,methods
+   valid:true,
+   review:false,
+   reason,
+   methods
   };
  }
 
@@ -563,7 +567,6 @@ function splitBookmakerFixtures(event,date){
 
  const sport=getSport(event);
  const league=getLeagueName(event);
- const competitionId=getCompetitionIdentity(event);
 
  const home=String(
   event.home_team||event.teams?.home?.name||""
@@ -573,10 +576,24 @@ function splitBookmakerFixtures(event,date){
   event.away_team||event.teams?.away?.name||""
  ).trim();
 
- if(!sport||!league||!competitionId||!home||!away)return [];
+ if(!sport||!league||!home||!away)return [];
+
+ const competition=event.competition||{};
+ const leagueObject=event.league||{};
+
+ const competitionKey=String(
+  event.competition_key||""
+ ).trim();
+
+ const leagueId=String(
+  leagueObject.id??competition.id??""
+ ).trim();
+
+ const country=getCountry(event);
 
  const bookmakers=Array.isArray(event.bookmakers)
   ?event.bookmakers:[];
+
  const output=[];
 
  for(const bookmaker of bookmakers){
@@ -584,9 +601,16 @@ function splitBookmakerFixtures(event,date){
 
   output.push({
    id:String(event.id||""),
-   home,away,timestamp,date,sport,league,
-   competitionId,
-   country:getCountry(event),
+   home,
+   away,
+   timestamp,
+   date,
+   sport,
+   league,
+   country,
+   competitionKey,
+   leagueId,
+   competitionId:getCompetitionIdentity(event),
    source:bookmaker.key,
    sourceName:SOURCES[bookmaker.key]
   });
@@ -595,14 +619,49 @@ function splitBookmakerFixtures(event,date){
  return output;
 }
 
+function sameCompetition(a,b){
+ const aId=String(a.leagueId||"").trim();
+ const bId=String(b.leagueId||"").trim();
+
+ /* Conflicting league IDs are not treated as the same competition. */
+ if(aId&&bId&&aId!==bId)return false;
+
+ const aName=clean(a.league);
+ const bName=clean(b.league);
+
+ const aCountry=clean(a.country);
+ const bCountry=clean(b.country);
+
+ /* Matching actual league names, with country checked when both exist. */
+ if(aName&&bName&&aName===bName){
+  if(aCountry&&bCountry&&aCountry!==bCountry){
+   return false;
+  }
+  return true;
+ }
+
+ const aKey=clean(a.competitionKey);
+ const bKey=clean(b.competitionKey);
+
+ /* Matching competition keys can establish identity when names are absent. */
+ if(aKey&&bKey&&aKey===bKey){
+  return true;
+ }
+
+ /* Matching league IDs can establish identity when names are absent. */
+ if(aId&&bId&&aId===bId){
+  return true;
+ }
+
+ return false;
+}
+
 function sameConditions(a,b){
- return Boolean(a.competitionId)&&
-  Boolean(b.competitionId)&&
+ return a.source!==b.source&&
   a.sport===b.sport&&
-  a.competitionId===b.competitionId&&
+  sameCompetition(a,b)&&
   a.date===b.date&&
-  a.timestamp===b.timestamp&&
-  a.source!==b.source;
+  a.timestamp===b.timestamp;
 }
 
 function findPairs(fixtures){
