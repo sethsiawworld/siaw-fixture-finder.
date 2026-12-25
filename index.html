@@ -3,253 +3,464 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Siaw Fixture Finder</title>
 <style>
+:root{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:#0b1020;color:#f1f5f9;font-family:Arial,sans-serif}
-header{padding:25px 18px;background:#131d35;border-bottom:1px solid #293653}
-h1{margin:0;color:#55d6a3;font-size:25px}
-header p{color:#aab7ce;font-size:13px}
-main{max-width:850px;margin:auto;padding:18px}
-.panel{background:#151f35;padding:18px;border:1px solid #293653;border-radius:14px;margin-bottom:16px}
-label{display:block;margin-bottom:9px;color:#b8c5d9;font-size:13px}
-input,button{width:100%;padding:14px;border-radius:9px;font-size:15px}
-input{background:#0b1020;color:white;border:1px solid #43516c;margin-bottom:12px}
-button{background:#20bd86;color:#071b15;border:0;font-weight:bold;cursor:pointer}
+body{margin:0;background:#080d18;color:#edf2ff;font-family:Arial,sans-serif;padding:18px}
+main{max-width:850px;margin:auto}
+h1{font-size:25px;letter-spacing:1px;margin-bottom:5px}
+.sub{color:#9eacc5;font-size:13px;margin-bottom:22px}
+.panel{background:#111a2b;border:1px solid #263550;border-radius:13px;padding:16px;margin:14px 0}
+label{display:block;color:#aebbd1;font-size:13px;margin-bottom:7px}
+input,button{font:inherit;border-radius:9px;padding:12px;border:1px solid #344563}
+input{background:#080f1d;color:white;width:100%;margin-bottom:12px}
+button{background:#e4b84f;color:#111827;font-weight:bold;border:0;cursor:pointer}
 button:disabled{opacity:.5}
-.status{color:#aab7ce;font-size:13px;margin-top:12px}
+.secondary{background:#263550;color:#edf2ff}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
-.stat{background:#0b1020;padding:13px;border-radius:9px;text-align:center}
-.stat strong{display:block;font-size:23px;color:#55d6a3}
-.stat span{font-size:11px;color:#aab7ce}
-.match{border:1px solid #35445e;padding:15px;border-radius:11px;margin-top:12px;background:#10192b}
-.teams{font-weight:bold;font-size:15px;line-height:1.6}
-.meta{font-size:12px;color:#aab7ce;margin-top:8px;line-height:1.6}
-.tag{display:inline-block;padding:5px 8px;border-radius:5px;background:#164d40;color:#75f0bd;font-size:11px;margin:7px 4px 0 0}
-.warning{color:#ffd27a}
-.empty{color:#aab7ce;text-align:center;padding:25px 5px}
-footer{text-align:center;color:#72809a;font-size:11px;padding:25px}
+.stat{background:#0b1424;border-radius:9px;padding:12px;text-align:center}
+.stat strong{display:block;font-size:23px;color:#e4b84f}
+.stat span{font-size:11px;color:#aebbd1}
+.small{font-size:12px;color:#9eacc5}
+.status{font-size:13px;color:#e4b84f;margin-top:10px}
+.result{border:1px solid #30415e;border-radius:11px;padding:13px;margin:12px 0;background:#0c1525}
+.teams{font-size:15px;font-weight:bold;line-height:1.5}
+.meta{font-size:12px;color:#9eacc5;margin:6px 0}
+.score{font-size:23px;color:#e4b84f;font-weight:bold}
+.pill{display:inline-block;background:#24344e;border-radius:20px;padding:5px 9px;font-size:11px;margin:4px 3px 4px 0}
+.bars{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:10px 0}
+.bar{background:#17243a;border-radius:7px;padding:8px;font-size:11px;color:#aebbd1}
+.bar b{display:block;color:#edf2ff;font-size:15px;margin-top:4px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.actions button{padding:8px 11px;font-size:12px}
+hr{border:0;border-top:1px solid #263550;margin:15px 0}
+.hidden{display:none}
+.empty{color:#aebbd1;font-size:13px;text-align:center;padding:20px}
+@media(max-width:420px){body{padding:12px}.stats{gap:6px}.stat{padding:9px 4px}.stat strong{font-size:20px}}
 </style>
 </head>
 <body>
-<header>
-<h1>SIAW FIXTURE FINDER</h1>
-<p>Unusual fixture similarities • Duplicate detection • Kickoff matching</p>
-</header>
-
 <main>
-<div class="panel">
-<label for="scanDate">Select fixture date</label>
-<input type="date" id="scanDate">
-<button id="scanBtn">SCAN FIXTURES</button>
-<div class="status" id="status">Ready to scan football fixtures.</div>
-</div>
+<h1>SIAW FIXTURE FINDER</h1>
+<div class="sub">Fixture similarity scanner · Cross-league and cross-country search</div>
 
-<div class="panel">
+<section class="panel">
+<label for="scanDate">Choose fixture date</label>
+<input id="scanDate" type="date">
+<button id="scanBtn" style="width:100%">SCAN FIXTURES</button>
+<div id="status" class="status">Ready to scan.</div>
+<p class="small">Rules: same date · kickoff difference no more than 5 minutes · minimum combined name similarity 40%.</p>
+</section>
+
+<section class="panel">
 <div class="stats">
-<div class="stat"><strong id="total">0</strong><span>Fixtures loaded</span></div>
-<div class="stat"><strong id="pairs">0</strong><span>Similar pairs</span></div>
-<div class="stat"><strong id="duplicates">0</strong><span>Exact duplicates</span></div>
+<div class="stat"><strong id="fixtureCount">0</strong><span>Fixtures loaded</span></div>
+<div class="stat"><strong id="pairCount">0</strong><span>Similar pairs</span></div>
+<div class="stat"><strong id="savedCount">0</strong><span>Saved pairs</span></div>
 </div>
-</div>
+</section>
 
-<div class="panel">
-<h3>Detected Similarities</h3>
+<section>
+<h3>Detected similar fixtures</h3>
 <div id="results"><div class="empty">Choose a date and tap Scan Fixtures.</div></div>
-</div>
+</section>
 
-<div class="panel">
-<h3>All Loaded Fixtures</h3>
-<div id="allFixtures"><div class="empty">No fixtures loaded yet.</div></div>
+<section class="panel">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+<h3 style="margin:0">Saved pairs</h3>
+<button class="secondary" id="showSaved">View saved</button>
 </div>
+<div id="savedResults" class="hidden"></div>
+</section>
+
+<section class="panel">
+<h3>All loaded fixtures</h3>
+<div id="fixtureList" class="small">No fixtures loaded yet.</div>
+</section>
 </main>
 
-<footer>SIAW FIXTURE FINDER • Powered by API-Football</footer>
-
 <script>
-const dateInput = document.getElementById("scanDate");
-const scanBtn = document.getElementById("scanBtn");
+const ENDPOINT="/.netlify/functions/fixtures";
+const MIN_SCORE=40;
+const MAX_MINUTES=5;
 
-function localDate(){
-  const d = new Date();
-  return [
-    d.getFullYear(),
-    String(d.getMonth()+1).padStart(2,"0"),
-    String(d.getDate()).padStart(2,"0")
-  ].join("-");
+const $=id=>document.getElementById(id);
+const today=new Date();
+$("scanDate").value=[
+today.getFullYear(),
+String(today.getMonth()+1).padStart(2,"0"),
+String(today.getDate()).padStart(2,"0")
+].join("-");
+
+let currentPairs=[];
+let currentFixtures=[];
+
+function savedPairs(){
+ try{return JSON.parse(localStorage.getItem("siawSavedPairs")||"[]")}
+ catch(e){return []}
 }
-dateInput.value = localDate();
+function updateSavedCount(){
+ $("savedCount").textContent=savedPairs().length;
+}
+updateSavedCount();
 
-function cleanName(name){
-  return (name || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g,"")
-    .replace(/[^a-z0-9]/g,"");
+function clean(s){
+ return String(s||"").normalize("NFD")
+ .replace(/[\u0300-\u036f]/g,"")
+ .toLowerCase()
+ .replace(/&/g," and ")
+ .replace(/[^a-z0-9\s]/g," ")
+ .replace(/\s+/g," ").trim();
 }
 
-function similarity(a,b){
-  a=cleanName(a);
-  b=cleanName(b);
-  if(!a || !b) return 0;
-  if(a===b) return 1;
+const generic=new Set([
+"fc","cf","sc","ac","club","football","soccer","team",
+"united","city","sport","sports","the","and","de","da",
+"di","of","al","el","as","afc","fk","sv","if","bk"
+]);
 
-  const row=Array.from({length:b.length+1},(_,i)=>i);
-  for(let i=1;i<=a.length;i++){
-    let prev=row[0];
-    row[0]=i;
-    for(let j=1;j<=b.length;j++){
-      const old=row[j];
-      row[j]=Math.min(
-        row[j]+1,
-        row[j-1]+1,
-        prev+(a[i-1]===b[j-1]?0:1)
-      );
-      prev=old;
-    }
+function meaningful(s){
+ return clean(s).split(" ").filter(x=>x&&!generic.has(x));
+}
+
+function editSimilarity(a,b){
+ if(!a&&!b)return 100;
+ if(!a||!b)return 0;
+ let prev=Array.from({length:b.length+1},(_,i)=>i);
+ for(let i=1;i<=a.length;i++){
+  let curr=[i];
+  for(let j=1;j<=b.length;j++){
+   curr[j]=Math.min(
+    curr[j-1]+1,
+    prev[j]+1,
+    prev[j-1]+(a[i-1]===b[j-1]?0:1)
+   );
   }
-  return 1-row[b.length]/Math.max(a.length,b.length);
+  prev=curr;
+ }
+ return Math.max(0,100*(1-prev[b.length]/Math.max(a.length,b.length)));
 }
 
-function kickoff(f){
-  return Number(f.fixture?.timestamp || 0);
+function tokenSimilarity(a,b){
+ const A=meaningful(a),B=meaningful(b);
+ if(!A.length||!B.length)return 0;
+ let matched=0;
+ const used=new Set();
+ for(const x of A){
+  let best=-1,bestScore=0;
+  B.forEach((y,i)=>{
+   if(used.has(i))return;
+   const score=editSimilarity(x,y);
+   if(score>bestScore){bestScore=score;best=i;}
+  });
+  if(best>=0&&bestScore>=65){
+   matched+=bestScore/100;
+   used.add(best);
+  }
+ }
+ return 100*matched/Math.max(A.length,B.length);
 }
 
-function teamNames(f){
+function spellingScore(a,b){
+ const A=meaningful(a).join("");
+ const B=meaningful(b).join("");
+ if(!A||!B)return 0;
+ return Math.max(editSimilarity(A,B),tokenSimilarity(a,b));
+}
+
+function phoneticForm(s){
+ return meaningful(s).map(word=>{
+  return word
+   .replace(/ph/g,"f")
+   .replace(/ck/g,"k")
+   .replace(/qu/g,"k")
+   .replace(/kh/g,"k")
+   .replace(/gh/g,"g")
+   .replace(/sh/g,"x")
+   .replace(/ch/g,"x")
+   .replace(/zh/g,"j")
+   .replace(/th/g,"t")
+   .replace(/c(?=[eiy])/g,"s")
+   .replace(/c/g,"k")
+   .replace(/q/g,"k")
+   .replace(/w/g,"v")
+   .replace(/[aeiou]/g,"")
+   .replace(/(.)\1+/g,"$1");
+ }).join("");
+}
+
+function phoneticScore(a,b){
+ const A=phoneticForm(a),B=phoneticForm(b);
+ if(!A||!B)return 0;
+ return Math.max(editSimilarity(A,B),tokenSimilarity(A,B));
+}
+
+function transliterationForm(s){
+ return clean(s)
+ .replace(/kh/g,"h")
+ .replace(/gh/g,"g")
+ .replace(/dh/g,"d")
+ .replace(/th/g,"t")
+ .replace(/sh/g,"s")
+ .replace(/ch/g,"sh")
+ .replace(/ou/g,"u")
+ .replace(/oo/g,"u")
+ .replace(/aa/g,"a")
+ .replace(/ee/g,"i")
+ .replace(/ii/g,"i")
+ .replace(/oo/g,"u")
+ .replace(/y/g,"i")
+ .replace(/w/g,"u")
+ .replace(/h/g,"")
+ .replace(/\s+/g,"");
+}
+
+function transliterationScore(a,b){
+ const A=transliterationForm(a),B=transliterationForm(b);
+ if(!A||!B)return 0;
+ return Math.max(editSimilarity(A,B),tokenSimilarity(a,b));
+}
+
+function compareTeam(a,b){
+ const spelling=spellingScore(a,b);
+ const pronunciation=phoneticScore(a,b);
+ const transliteration=transliterationScore(a,b);
+ const combined=spelling*.45+pronunciation*.35+transliteration*.20;
+ return {
+  spelling:Math.round(spelling),
+  pronunciation:Math.round(pronunciation),
+  transliteration:Math.round(transliteration),
+  total:Math.round(combined)
+ };
+}
+
+function bestFixtureMatch(a,b){
+ const directHome=compareTeam(a.home,b.home);
+ const directAway=compareTeam(a.away,b.away);
+ const reverseHome=compareTeam(a.home,b.away);
+ const reverseAway=compareTeam(a.away,b.home);
+
+ const direct=(directHome.total+directAway.total)/2;
+ const reverse=(reverseHome.total+reverseAway.total)/2;
+
+ if(reverse>direct){
   return {
-    home:f.teams?.home?.name || "Unknown",
-    away:f.teams?.away?.name || "Unknown"
+   score:Math.round(reverse),
+   home:reverseHome,
+   away:reverseAway,
+   direction:"Reversed home/away"
   };
+ }
+ return {
+  score:Math.round(direct),
+  home:directHome,
+  away:directAway,
+  direction:"Direct home/away"
+ };
 }
 
-function compareFixtures(a,b){
-  const x=teamNames(a), y=teamNames(b);
-  const direct=(similarity(x.home,y.home)+similarity(x.away,y.away))/2;
-  const reverse=(similarity(x.home,y.away)+similarity(x.away,y.home))/2;
-  return {direct,reverse,reversed:reverse>direct};
+function getFixtureData(item){
+ const fixture=item.fixture||item;
+ const teams=item.teams||{};
+ const home=teams.home?.name||item.home_team||item.home||"";
+ const away=teams.away?.name||item.away_team||item.away||"";
+ const timestamp=fixture.timestamp
+  ? Number(fixture.timestamp)*1000
+  : Date.parse(fixture.date||item.commence_time||item.date||"");
+ const league=item.league||{};
+ return {
+  home:String(home),
+  away:String(away),
+  timestamp,
+  league:league.name||item.competition||item.league_name||"Competition not supplied",
+  country:league.country||item.country||"",
+  raw:item
+ };
 }
 
-function escapeHTML(value){
-  return String(value ?? "").replace(/[&<>"']/g,c=>({
-    "&":"&amp;","<":"&lt;",">":"&gt;",
-    '"':"&quot;","'":"&#39;"
-  })[c]);
+function clock(ms){
+ if(!Number.isFinite(ms))return "Time unavailable";
+ return new Date(ms).toLocaleTimeString([],{
+  hour:"2-digit",minute:"2-digit",hour12:false
+ });
 }
 
-function displayTime(f){
-  if(!f.fixture?.date) return "Time unavailable";
-  return new Date(f.fixture.date).toLocaleString();
+function escapeHTML(s){
+ return String(s).replace(/[&<>"']/g,c=>({
+  "&":"&amp;","<":"&lt;",">":"&gt;",
+  '"':"&quot;","'":"&#39;"
+ }[c]));
+}
+
+function band(score){
+ if(score>=90)return "Very strong match";
+ if(score>=80)return "Strong match";
+ if(score>=60)return "Interesting match";
+ return "Possible match";
+}
+
+function renderPair(pair,index){
+ const a=pair.a,b=pair.b,m=pair.match;
+ const timeDiff=Math.round(pair.diff/60000);
+ return `
+ <article class="result">
+  <div class="score">${m.score}%</div>
+  <span class="pill">${band(m.score)}</span>
+  <span class="pill">${timeDiff} minute${timeDiff===1?"":"s"} apart</span>
+  <div class="teams">${escapeHTML(a.home)} vs ${escapeHTML(a.away)}</div>
+  <div class="meta">${escapeHTML(a.league)} · ${escapeHTML(a.country)} · ${clock(a.timestamp)}</div>
+  <hr>
+  <div class="teams">${escapeHTML(b.home)} vs ${escapeHTML(b.away)}</div>
+  <div class="meta">${escapeHTML(b.league)} · ${escapeHTML(b.country)} · ${clock(b.timestamp)}</div>
+  <div class="bars">
+   <div class="bar">Home team<b>${m.home.total}%</b></div>
+   <div class="bar">Away team<b>${m.away.total}%</b></div>
+   <div class="bar">Combined<b>${m.score}%</b></div>
+  </div>
+  <div class="small">
+   Home: spelling ${m.home.spelling}% · pronunciation ${m.home.pronunciation}% · transliteration ${m.home.transliteration}%
+  </div>
+  <div class="small" style="margin-top:5px">
+   Away: spelling ${m.away.spelling}% · pronunciation ${m.away.pronunciation}% · transliteration ${m.away.transliteration}%
+  </div>
+  <div class="meta">${m.direction}</div>
+  <div class="actions">
+   <button class="secondary" onclick="savePair(${index})">Save pair</button>
+  </div>
+ </article>`;
 }
 
 function findPairs(fixtures){
-  const found=[];
-  for(let i=0;i<fixtures.length;i++){
-    for(let j=i+1;j<fixtures.length;j++){
-      const a=fixtures[i], b=fixtures[j];
-
-      // Only compare fixtures with the same kickoff timestamp.
-      if(!kickoff(a) || kickoff(a)!==kickoff(b)) continue;
-
-      const result=compareFixtures(a,b);
-      const score=Math.max(result.direct,result.reverse);
-
-      if(score>=0.65){
-        found.push({
-          a,b,score,
-          reversed:result.reversed,
-          exact:score===1
-        });
-      }
-    }
+ const pairs=[];
+ for(let i=0;i<fixtures.length;i++){
+  for(let j=i+1;j<fixtures.length;j++){
+   const a=fixtures[i],b=fixtures[j];
+   if(!Number.isFinite(a.timestamp)||!Number.isFinite(b.timestamp))continue;
+   const diff=Math.abs(a.timestamp-b.timestamp);
+   if(diff>MAX_MINUTES*60000)continue;
+   const match=bestFixtureMatch(a,b);
+   if(match.score>=MIN_SCORE){
+    pairs.push({a,b,match,diff});
+   }
   }
-  return found.sort((a,b)=>b.score-a.score);
+ }
+ pairs.sort((x,y)=>y.match.score-x.match.score);
+ return pairs;
 }
+
+function savePair(index){
+ const pair=currentPairs[index];
+ if(!pair)return;
+ const saved=savedPairs();
+ const key=[
+  pair.a.home,pair.a.away,pair.b.home,pair.b.away,
+  pair.a.timestamp,pair.b.timestamp
+ ].join("|");
+ if(saved.some(x=>x.key===key)){
+  alert("This pair is already saved.");
+  return;
+ }
+ saved.unshift({
+  key,
+  a:pair.a,
+  b:pair.b,
+  match:pair.match,
+  diff:pair.diff,
+  savedAt:new Date().toISOString()
+ });
+ localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+ updateSavedCount();
+ alert("Pair saved.");
+}
+
+function renderSaved(){
+ const saved=savedPairs();
+ $("savedResults").classList.remove("hidden");
+ $("savedResults").innerHTML=saved.length
+ ? saved.map((p,i)=>`
+  <article class="result">
+   <div class="score">${p.match.score}%</div>
+   <div class="teams">${escapeHTML(p.a.home)} vs ${escapeHTML(p.a.away)}</div>
+   <div class="meta">${escapeHTML(p.a.league)} · ${clock(p.a.timestamp)}</div>
+   <hr>
+   <div class="teams">${escapeHTML(p.b.home)} vs ${escapeHTML(p.b.away)}</div>
+   <div class="meta">${escapeHTML(p.b.league)} · ${clock(p.b.timestamp)}</div>
+   <button class="secondary" onclick="removeSaved(${i})">Remove saved pair</button>
+  </article>`).join("")
+ : '<div class="empty">No saved pairs yet.</div>';
+}
+
+function removeSaved(index){
+ const saved=savedPairs();
+ saved.splice(index,1);
+ localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+ updateSavedCount();
+ renderSaved();
+}
+
+$("showSaved").addEventListener("click",renderSaved);
 
 function renderFixtures(fixtures){
-  const target=document.getElementById("allFixtures");
-  if(!fixtures.length){
-    target.innerHTML='<div class="empty">No fixtures found for this date.</div>';
-    return;
-  }
-  target.innerHTML=fixtures.map(f=>{
-    const t=teamNames(f);
-    return `<div class="match">
-      <div class="teams">${escapeHTML(t.home)} vs ${escapeHTML(t.away)}</div>
-      <div class="meta">${escapeHTML(f.league?.name || "Unknown league")} • ${escapeHTML(f.league?.country || "")}<br>${escapeHTML(displayTime(f))}</div>
-    </div>`;
-  }).join("");
-}
-
-function renderPairs(found){
-  const target=document.getElementById("results");
-  if(!found.length){
-    target.innerHTML='<div class="empty">No matching fixture pairs detected. This does not mean there are no unusual fixtures.</div>';
-    return;
-  }
-  target.innerHTML=found.map((p,index)=>{
-    const a=teamNames(p.a), b=teamNames(p.b);
-    return `<div class="match">
-      <div class="warning">SIMILARITY PAIR ${index+1}</div>
-      <div class="teams">${escapeHTML(a.home)} vs ${escapeHTML(a.away)}</div>
-      <div class="meta">${escapeHTML(p.a.league?.name || "Unknown league")} • ${escapeHTML(p.a.league?.country || "")}</div>
-      <div style="text-align:center;margin:10px;color:#55d6a3">↕</div>
-      <div class="teams">${escapeHTML(b.home)} vs ${escapeHTML(b.away)}</div>
-      <div class="meta">${escapeHTML(p.b.league?.name || "Unknown league")} • ${escapeHTML(p.b.league?.country || "")}<br>Kickoff: ${escapeHTML(displayTime(p.b))}</div>
-      <span class="tag">${(p.score*100).toFixed(0)}% similarity</span>
-      <span class="tag">${p.exact?"Exact team match":p.reversed?"Reversed home/away":"Similar team names"}</span>
-    </div>`;
-  }).join("");
+ $("fixtureList").innerHTML=fixtures.length
+ ? fixtures.map(f=>`
+  <div style="padding:8px 0;border-bottom:1px solid #263550">
+   <b>${escapeHTML(f.home)} vs ${escapeHTML(f.away)}</b>
+   <div class="meta">${escapeHTML(f.league)} · ${escapeHTML(f.country)} · ${clock(f.timestamp)}</div>
+  </div>`).join("")
+ : "No fixtures returned.";
 }
 
 async function scan(){
-  const date=dateInput.value;
-  if(!date){
-    document.getElementById("status").textContent="Please select a date.";
-    return;
-  }
+ const date=$("scanDate").value;
+ if(!date){
+  $("status").textContent="Please choose a date.";
+  return;
+ }
+ $("scanBtn").disabled=true;
+ $("status").textContent="Loading fixtures...";
+ $("results").innerHTML='<div class="empty">Connecting to your fixture source...</div>';
 
-  scanBtn.disabled=true;
-  scanBtn.textContent="SCANNING...";
-  document.getElementById("status").textContent="Connecting securely to fixture source...";
-  document.getElementById("results").innerHTML='<div class="empty">Loading and comparing fixtures...</div>';
-  document.getElementById("allFixtures").innerHTML="";
+ try{
+  const response=await fetch(
+   `${ENDPOINT}?date=${encodeURIComponent(date)}`,
+   {cache:"no-store"}
+  );
+  if(!response.ok)throw new Error("Fixture service returned HTTP "+response.status);
 
-  try{
-    const response=await fetch(
-      `/.netlify/functions/fixtures?date=${encodeURIComponent(date)}`
-    );
-    const data=await response.json();
+  const data=await response.json();
+  const list=Array.isArray(data)?data:
+   Array.isArray(data.response)?data.response:
+   Array.isArray(data.data?.response)?data.data.response:
+   Array.isArray(data.fixtures)?data.fixtures:null;
 
-    if(!response.ok){
-      throw new Error(data.message || data.error || `Server error ${response.status}`);
-    }
-    if(data.errors && Object.keys(data.errors).length){
-      throw new Error(JSON.stringify(data.errors));
-    }
+  if(!list)throw new Error("The fixture response format was not recognised.");
 
-    const fixtures=Array.isArray(data.response)?data.response:[];
-    const found=findPairs(fixtures);
+  currentFixtures=list.map(getFixtureData)
+   .filter(f=>f.home&&f.away&&Number.isFinite(f.timestamp));
 
-    document.getElementById("total").textContent=fixtures.length;
-    document.getElementById("pairs").textContent=found.length;
-    document.getElementById("duplicates").textContent=found.filter(p=>p.exact).length;
+  $("fixtureCount").textContent=currentFixtures.length;
+  renderFixtures(currentFixtures);
 
-    renderPairs(found);
-    renderFixtures(fixtures);
-    document.getElementById("status").textContent=
-      `Scan completed for ${date}. ${fixtures.length} fixtures checked.`;
-  }catch(error){
-    document.getElementById("status").textContent="Scan failed: "+error.message;
-    document.getElementById("results").innerHTML=
-      '<div class="empty">Could not load fixtures. Check the Netlify function and API connection.</div>';
-  }finally{
-    scanBtn.disabled=false;
-    scanBtn.textContent="SCAN FIXTURES";
-  }
+  currentPairs=findPairs(currentFixtures);
+  $("pairCount").textContent=currentPairs.length;
+
+  $("results").innerHTML=currentPairs.length
+   ? currentPairs.map(renderPair).join("")
+   : '<div class="empty">No pairs met the 40% name-similarity and five-minute kickoff rules. This does not mean the fixture source has no matches.</div>';
+
+  $("status").textContent=
+   `Scan complete. Checked ${currentFixtures.length} fixtures.`;
+ }catch(error){
+  $("status").textContent="Could not complete scan: "+error.message;
+  $("results").innerHTML='<div class="empty">Please check your connection and try again. If this continues, we will inspect the fixture response.</div>';
+ }finally{
+  $("scanBtn").disabled=false;
+ }
 }
 
-scanBtn.addEventListener("click",scan);
+$("scanBtn").addEventListener("click",scan);
 </script>
 </body>
 </html>
