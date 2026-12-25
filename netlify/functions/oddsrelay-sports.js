@@ -9,30 +9,76 @@ export default async () => {
 
     if (!apiKey) {
       return new Response(
-        JSON.stringify({ error: "OddsRelay key is not configured." }),
+        JSON.stringify({
+          error: "OddsRelay key is not configured."
+        }),
         { status: 500, headers }
       );
     }
 
-    const apiUrl = new URL(
-      "https://api.oddsrelay.io/v2/sports"
-    );
+    const baseUrl = "https://api.oddsrelay.io/v2/sports";
+    const sportsByKey = new Map();
 
-    apiUrl.searchParams.set("region", "gh");
+    let cursor = null;
+    let pagesLoaded = 0;
+    const maxPages = 30;
 
-    const response = await fetch(apiUrl, {
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Accept": "application/json"
+    do {
+      const apiUrl = new URL(baseUrl);
+      apiUrl.searchParams.set("region", "gh");
+
+      if (cursor) {
+        apiUrl.searchParams.set("cursor", cursor);
       }
-    });
 
-    const data = await response.json().catch(() => ({}));
+      const response = await fetch(apiUrl, {
+        headers: {
+          "Authorization": `Bearer ${apiKey}`,
+          "Accept": "application/json"
+        }
+      });
 
-    return new Response(JSON.stringify(data), {
-      status: response.status,
-      headers
-    });
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        return new Response(
+          JSON.stringify({
+            error: data.message || data.error ||
+              "OddsRelay request failed.",
+            status: response.status,
+            pagesLoaded
+          }),
+          { status: response.status, headers }
+        );
+      }
+
+      const entries = Array.isArray(data.data)
+        ? data.data
+        : [];
+
+      for (const sport of entries) {
+        if (sport.key) {
+          sportsByKey.set(sport.key, sport);
+        }
+      }
+
+      cursor = data.meta?.next_cursor || null;
+      pagesLoaded++;
+
+    } while (cursor && pagesLoaded < maxPages);
+
+    return new Response(
+      JSON.stringify({
+        source: "OddsRelay",
+        region: "gh",
+        count: sportsByKey.size,
+        pagesLoaded,
+        complete: !cursor,
+        nextCursor: cursor,
+        data: Array.from(sportsByKey.values())
+      }),
+      { status: 200, headers }
+    );
 
   } catch (error) {
     return new Response(
