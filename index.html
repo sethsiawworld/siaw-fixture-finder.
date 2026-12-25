@@ -14,8 +14,8 @@ h3{margin-top:0}
 .sub{color:#9eacc5;font-size:13px;margin-bottom:22px}
 .panel{background:#111a2b;border:1px solid #263550;border-radius:13px;padding:16px;margin:14px 0}
 label{display:block;color:#aebbd1;font-size:13px;margin-bottom:7px}
-input,button{font:inherit;border-radius:9px;padding:12px;border:1px solid #344563}
-input{background:#080f1d;color:white;width:100%;margin-bottom:12px}
+input,button,select{font:inherit;border-radius:9px;padding:12px;border:1px solid #344563}
+input,select{background:#080f1d;color:white;width:100%;margin-bottom:12px}
 button{background:#e4b84f;color:#111827;font-weight:bold;border:0;cursor:pointer}
 button:disabled{opacity:.5}
 .secondary{background:#263550;color:#edf2ff}
@@ -28,11 +28,10 @@ button:disabled{opacity:.5}
 .result{border:1px solid #30415e;border-radius:11px;padding:13px;margin:12px 0;background:#0c1525}
 .teams{font-size:15px;font-weight:bold;line-height:1.5}
 .meta{font-size:12px;color:#9eacc5;margin:6px 0}
-.score{font-size:23px;color:#e4b84f;font-weight:bold}
 .pill{display:inline-block;background:#24344e;border-radius:20px;padding:5px 9px;font-size:11px;margin:4px 3px 4px 0}
 .bars{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0}
 .bar{background:#17243a;border-radius:7px;padding:8px;font-size:11px;color:#aebbd1}
-.bar b{display:block;color:#edf2ff;font-size:14px;margin-top:4px}
+.bar b{display:block;color:#edf2ff;font-size:13px;margin-top:4px}
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .actions button{padding:8px 11px;font-size:12px}
 hr{border:0;border-top:1px solid #263550;margin:15px 0}
@@ -55,11 +54,19 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <body>
 <main>
 <h1>SIAW FIXTURE FINDER</h1>
-<div class="sub">SportyBet Ghana vs Football.com Ghana · Multi-sport fixture scanner</div>
+<div class="sub" id="pageSubtitle">SportyBet Ghana vs Football.com Ghana · Multi-sport fixture scanner</div>
 
 <section class="panel">
 <label for="scanDate">Choose fixture date</label>
 <input id="scanDate" type="date">
+
+<label for="bookmakerSelect">Select bookmaker to search</label>
+<select id="bookmakerSelect">
+ <option value="both">Both bookmakers — Compare fixtures</option>
+ <option value="sportybet_gh">SportyBet Ghana only</option>
+ <option value="footballcom_gh">Football.com Ghana only</option>
+</select>
+<div class="small" id="bookmakerNote">Both bookmakers will be searched and compared.</div>
 
 <h3>Select sports</h3>
 <div class="sport-grid" id="sportOptions">
@@ -80,10 +87,10 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 
 <div class="rule">
  <b>Mandatory matching rules</b><br>
- Same sport · Same league or competition · Same date · Exact same kickoff time · Home team checked independently · Away team checked independently · Correct home-and-away order · Different bookmakers.
+ Same sport · Same actual league · Same date · Exact kickoff timestamp · Separate event IDs · Independent home-team check · Independent away-team check · Correct home-and-away order · Different name representations.
 </div>
 <div class="rule">
- Team spelling, abbreviations, pronunciation and transliteration are checked. Similar names alone are never enough to qualify a match.
+ Team spelling, abbreviations, pronunciation and transliteration are checked independently. Identical names cannot qualify as potential name-variation matches. Similarity alone is never enough.
 </div>
 </section>
 
@@ -95,16 +102,22 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 </div>
 </section>
 
-<section>
+<section id="verifiedSection">
 <h3 class="section-title">Verified shared fixtures</h3>
-<div class="small">The same OddsRelay event is listed by both bookmakers and passes the fixture checks.</div>
+<div class="small">The same OddsRelay event ID is listed by both bookmakers. These are not name-variation matches.</div>
 <div id="verifiedResults"><div class="empty">No scan completed yet.</div></div>
 </section>
 
-<section>
-<h3 class="section-title">Potential matches</h3>
-<div class="small">Separate event records with strong evidence for both teams and every other matching condition.</div>
+<section id="potentialSection">
+<h3 class="section-title">Potential name matches</h3>
+<div class="small">Separate event records with different name representations and strong independent evidence for both teams.</div>
 <div id="results"><div class="empty">Choose a date and tap Scan Fixtures.</div></div>
+</section>
+
+<section id="reviewSection">
+<h3 class="section-title">Needs review</h3>
+<div class="small">Possible similarities that do not have enough evidence to qualify as potential matches.</div>
+<div id="reviewResults"><div class="empty">No uncertain matches found.</div></div>
 </section>
 
 <section class="panel">
@@ -123,17 +136,21 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 
 <script>
 const ENDPOINT="/.netlify/functions/oddsrelay-multisport";
+
 const SOURCES={
  sportybet_gh:"SportyBet Ghana",
  footballcom_gh:"Football.com Ghana"
 };
+
 const SPORTS=[
  "american_football","baseball","basketball","cricket",
  "ice_hockey","rugby_league","rugby_union","soccer","tennis"
 ];
+
 const $=id=>document.getElementById(id);
 
 const today=new Date();
+
 $("scanDate").value=[
  today.getUTCFullYear(),
  String(today.getUTCMonth()+1).padStart(2,"0"),
@@ -142,70 +159,127 @@ $("scanDate").value=[
 
 let currentPairs=[];
 let currentVerified=[];
+let currentReview=[];
 let currentFixtures=[];
 
 function savedPairs(){
  try{return JSON.parse(localStorage.getItem("siawSavedPairs")||"[]")}
  catch(e){return []}
 }
+
 function updateSavedCount(){
  $("savedCount").textContent=savedPairs().length;
 }
+
 updateSavedCount();
+
+function updateBookmakerNote(){
+ const choice=$("bookmakerSelect").value;
+
+ if(choice==="sportybet_gh"){
+  $("bookmakerNote").textContent=
+   "Only SportyBet Ghana fixtures will be requested. Cross-bookmaker comparison is disabled.";
+  $("pageSubtitle").textContent="SportyBet Ghana · Multi-sport fixture scanner";
+ }else if(choice==="footballcom_gh"){
+  $("bookmakerNote").textContent=
+   "Only Football.com Ghana fixtures will be requested. Cross-bookmaker comparison is disabled.";
+  $("pageSubtitle").textContent="Football.com Ghana · Multi-sport fixture scanner";
+ }else{
+  $("bookmakerNote").textContent=
+   "Both bookmakers will be searched and compared.";
+  $("pageSubtitle").textContent="SportyBet Ghana vs Football.com Ghana · Multi-sport fixture scanner";
+ }
+}
+
+$("bookmakerSelect").addEventListener("change",updateBookmakerNote);
+updateBookmakerNote();
 
 function clean(s){
  return String(s||"").normalize("NFD")
  .replace(/[\u0300-\u036f]/g,"")
- .toLowerCase().replace(/&/g," and ")
+ .toLowerCase()
+ .replace(/&/g," and ")
  .replace(/[^a-z0-9\s]/g," ")
  .replace(/\s+/g," ").trim();
 }
 
-/* Remove only club-label noise.
-   Important words such as United, City, Women and Men are retained. */
+/* These are club labels, not identity-bearing team words. */
 const generic=new Set([
  "fc","cf","sc","ac","club","football","soccer","team",
- "the","afc","fk","sv","if","bk","bc"
+ "the","afc","fk","sv","if","bk","bc",
+ "w","women","woman","female","ladies",
+ "m","men","man","male"
 ]);
+
+/* Only well-established short forms are expanded. */
+const abbreviations={
+ "utd":"united",
+ "united":"united",
+ "st":"saint",
+ "saint":"saint",
+ "dep":"deportivo",
+ "depor":"deportivo",
+ "ath":"athletic"
+};
 
 function meaningful(s){
  return clean(s).split(" ").filter(x=>x&&!generic.has(x));
 }
 
+function teamNameSignature(s){
+ return meaningful(s).join(" ");
+}
+
 function editDistance(a,b){
  let prev=Array.from({length:b.length+1},(_,i)=>i);
+
  for(let i=1;i<=a.length;i++){
   let curr=[i];
+
   for(let j=1;j<=b.length;j++){
    curr[j]=Math.min(
-    curr[j-1]+1,prev[j]+1,
+    curr[j-1]+1,
+    prev[j]+1,
     prev[j-1]+(a[i-1]===b[j-1]?0:1)
    );
   }
+
   prev=curr;
  }
+
  return prev[b.length];
 }
 
 function phoneticWord(s){
  return s.toLowerCase()
- .replace(/ph/g,"f").replace(/ck/g,"k")
- .replace(/qu/g,"k").replace(/kh/g,"k")
- .replace(/gh/g,"g").replace(/sh/g,"s")
- .replace(/ch/g,"c").replace(/zh/g,"j")
- .replace(/th/g,"t").replace(/c(?=[eiy])/g,"s")
+ .replace(/ph/g,"f")
+ .replace(/ck/g,"k")
+ .replace(/qu/g,"k")
+ .replace(/kh/g,"k")
+ .replace(/gh/g,"g")
+ .replace(/sh/g,"s")
+ .replace(/ch/g,"c")
+ .replace(/zh/g,"j")
+ .replace(/th/g,"t")
+ .replace(/c(?=[eiy])/g,"s")
  .replace(/q/g,"k")
  .replace(/(.)\1+/g,"$1");
 }
 
 function transliterationWord(s){
  return s.toLowerCase()
- .replace(/kh/g,"k").replace(/gh/g,"g")
- .replace(/dh/g,"d").replace(/th/g,"t")
- .replace(/sh/g,"s").replace(/ch/g,"c")
- .replace(/ou/g,"u").replace(/oo/g,"u")
- .replace(/aa/g,"a").replace(/ee/g,"i")
- .replace(/ii/g,"i").replace(/y/g,"i")
+ .replace(/kh/g,"k")
+ .replace(/gh/g,"g")
+ .replace(/dh/g,"d")
+ .replace(/th/g,"t")
+ .replace(/sh/g,"s")
+ .replace(/ch/g,"c")
+ .replace(/ou/g,"u")
+ .replace(/oo/g,"u")
+ .replace(/aa/g,"a")
+ .replace(/ee/g,"i")
+ .replace(/ii/g,"i")
+ .replace(/y/g,"i")
  .replace(/w/g,"u");
 }
 
@@ -213,90 +287,152 @@ function acronym(words){
  return words.map(x=>x[0]).join("");
 }
 
-/* Each meaningful word must have its own convincing counterpart.
-   A single matching word cannot make an entire team name pass. */
+function canonicalToken(s){
+ return abbreviations[s]||s;
+}
+
 function wordMatch(a,b){
  if(a===b)return "exact";
 
+ const ca=canonicalToken(a);
+ const cb=canonicalToken(b);
+
+ if(ca===cb)return "known abbreviation";
+
  const pa=phoneticWord(a);
  const pb=phoneticWord(b);
+
  if(pa===pb)return "pronunciation";
 
  const ta=transliterationWord(a);
  const tb=transliterationWord(b);
+
  if(ta===tb)return "transliteration";
 
- if(Math.min(a.length,b.length)>=5 && editDistance(a,b)===1){
+ if(
+  Math.min(a.length,b.length)>=5 &&
+  editDistance(a,b)===1
+ ){
   return "spelling";
  }
 
+ const shorter=a.length<=b.length?a:b;
+ const longer=a.length>b.length?a:b;
+
+ if(
+  shorter.length>=3 &&
+  longer.length>=6 &&
+  longer.startsWith(shorter)
+ ){
+  return "abbreviation";
+ }
+
  return "";
+}
+
+function matchAllWords(A,B){
+ if(A.length!==B.length)return null;
+
+ const used=new Set();
+ const methods=[];
+
+ function search(index){
+  if(index===A.length)return true;
+
+  for(let j=0;j<B.length;j++){
+   if(used.has(j))continue;
+
+   const method=wordMatch(A[index],B[j]);
+   if(!method)continue;
+
+   used.add(j);
+   methods[index]=method;
+
+   if(search(index+1))return true;
+
+   used.delete(j);
+   methods[index]=null;
+  }
+
+  return false;
+ }
+
+ return search(0)?methods.slice():null;
 }
 
 function teamEvidence(a,b){
  const A=meaningful(a);
  const B=meaningful(b);
 
- if(!A.length||!B.length)return {valid:false,reason:"Missing team name"};
+ if(!A.length||!B.length){
+  return {
+   valid:false,review:false,
+   reason:"Missing or unusable team name"
+  };
+ }
 
  const fullA=A.join("");
  const fullB=B.join("");
 
  if(fullA===fullB){
-  return {valid:true,reason:"Same normalized team name",score:100};
+  return {
+   valid:true,review:false,
+   reason:"Identical normalized team name",
+   methods:["exact"]
+  };
  }
 
- /* Recognise a genuine initials abbreviation, without
-    accepting arbitrary short-name similarities. */
- const acrA=acronym(A);
- const acrB=acronym(B);
-
- if((A.length>1 && acrA===fullB && B.length===1) ||
-    (B.length>1 && acrB===fullA && A.length===1)){
-  return {valid:true,reason:"Matching team abbreviation",score:95};
+ if(
+  (A.length>1&&acronym(A)===fullB)||
+  (B.length>1&&acronym(B)===fullA)
+ ){
+  return {
+   valid:true,review:false,
+   reason:"Full team initials match the expanded name",
+   methods:["abbreviation"]
+  };
  }
 
- if(A.length!==B.length)return {valid:false,reason:"Different name structure"};
+ const methods=matchAllWords(A,B);
 
- const used=new Set();
- const methods=[];
+ if(methods){
+  const types=[...new Set(methods)];
+
+  const reason=types.length===1
+   ?({
+     "exact":"Exact meaningful words",
+     "known abbreviation":"Recognised team abbreviation",
+     "pronunciation":"Pronunciation-compatible words",
+     "transliteration":"Transliteration-compatible words",
+     "spelling":"Strong spelling correspondence",
+     "abbreviation":"Abbreviated word correspondence"
+    }[types[0]]||"Strong word correspondence")
+   :"Multiple independent word correspondences";
+
+  return {
+   valid:true,review:false,
+   reason,methods
+  };
+ }
+
+ let overlap=false;
 
  for(const wordA of A){
-  let found=-1;
-  let method="";
-
-  for(let i=0;i<B.length;i++){
-   if(used.has(i))continue;
-   const result=wordMatch(wordA,B[i]);
-   if(result){
-    found=i;
-    method=result;
+  for(const wordB of B){
+   if(wordMatch(wordA,wordB)){
+    overlap=true;
     break;
    }
   }
-
-  if(found<0){
-   return {valid:false,reason:"Team names do not independently match"};
-  }
-
-  used.add(found);
-  methods.push(method);
+  if(overlap)break;
  }
 
- const exact=methods.every(x=>x==="exact");
- const phonetic=methods.every(x=>x==="exact"||x==="pronunciation");
- const transliterated=methods.every(x=>
-  x==="exact"||x==="pronunciation"||x==="transliteration"
- );
-
- if(exact)return {valid:true,reason:"Exact meaningful words",score:100};
- if(phonetic)return {valid:true,reason:"Pronunciation-compatible names",score:92};
- if(transliterated)return {valid:true,reason:"Transliteration-compatible names",score:90};
-
  return {
-  valid:true,
-  reason:"Strong spelling correspondence",
-  score:88
+  valid:false,
+  review:overlap,
+  reason:overlap
+   ?"Partial similarity only — manual review required"
+   :"No convincing independent team-name correspondence"
  };
 }
 
@@ -307,62 +443,140 @@ function compareTeams(a,b){
  return {
   home,away,
   valid:home.valid&&away.valid,
-  score:Math.round((home.score+away.score)/2)
+  review:
+   (home.valid||home.review)&&
+   (away.valid||away.review)
  };
 }
 
 function getSport(event){
  const key=String(event.sport_key||event.sport||"").toLowerCase();
- return SPORTS.find(s=>key===s||key.startsWith(s+"_"))||"";
+
+ return SPORTS.find(s=>
+  key===s||key.startsWith(s+"_")
+ )||"";
+}
+
+const genericCompetitions=new Set([
+ "football","soccer","basketball","american football",
+ "baseball","cricket","ice hockey","hockey",
+ "rugby league","rugby union","tennis",
+ "sport","sports",""
+]);
+
+function isGenericCompetition(value){
+ return genericCompetitions.has(clean(value));
+}
+
+function humanizeCompetitionKey(key){
+ let value=String(key||"").toLowerCase();
+
+ value=value.replace(
+  /^(american_football|baseball|basketball|cricket|ice_hockey|rugby_league|rugby_union|soccer|tennis)_/,
+  ""
+ );
+
+ return value
+  .replace(/[_-]+/g," ")
+  .replace(/\b\w/g,c=>c.toUpperCase())
+  .trim();
 }
 
 function getLeagueName(event){
  const competition=event.competition||{};
  const league=event.league||{};
 
- return String(
-  competition.name||
-  event.competition_name||
-  league.name||
-  event.league_name||
-  event.sport_title||
-  ""
- ).trim();
+ const candidates=[
+  competition.name,
+  event.competition_name,
+  league.name,
+  event.league_name,
+  event.sport_title
+ ];
+
+ for(const candidate of candidates){
+  const value=String(candidate||"").trim();
+
+  if(value&&!isGenericCompetition(value)){
+   return value;
+  }
+ }
+
+ const key=String(event.competition_key||"").trim();
+
+ if(key&&!isGenericCompetition(key)){
+  return humanizeCompetitionKey(key);
+ }
+
+ return "";
 }
 
 function getCountry(event){
- const country=event.country||event.competition?.country||event.league?.country||"";
+ const country=
+  event.country||
+  event.competition?.country||
+  event.league?.country||
+  "";
+
  if(typeof country==="string")return country;
+
  return String(country.name||country.code||"");
 }
 
 function getCompetitionIdentity(event){
- const key=String(event.competition_key||"").trim().toLowerCase();
- if(key)return "key:"+key;
+ const key=String(event.competition_key||"").trim();
 
- const league=event.league||{};
- if(league.id!==undefined&&league.id!==null){
-  return "league:"+String(league.id)+":"+clean(getCountry(event));
+ if(key&&!isGenericCompetition(key)){
+  return "key:"+clean(key);
  }
 
- return "name:"+clean(getLeagueName(event))+":"+clean(getCountry(event));
+ const league=event.league||{};
+
+ if(
+  league.id!==undefined&&
+  league.id!==null&&
+  String(league.id).trim()!==""
+ ){
+  return "league:"+String(league.id).trim()+":"+clean(getCountry(event));
+ }
+
+ const name=getLeagueName(event);
+ const country=clean(getCountry(event));
+
+ if(name){
+  return "name:"+clean(name)+":"+country;
+ }
+
+ return "";
 }
 
 function splitBookmakerFixtures(event,date){
- const timestamp=Date.parse(event.commence_time||event.fixture?.date||"");
+ const timestamp=Date.parse(
+  event.commence_time||event.fixture?.date||""
+ );
+
  if(!Number.isFinite(timestamp))return [];
 
  const eventDate=new Date(timestamp).toISOString().slice(0,10);
+
  if(eventDate!==date)return [];
 
  const sport=getSport(event);
  const league=getLeagueName(event);
- const home=String(event.home_team||event.teams?.home?.name||"").trim();
- const away=String(event.away_team||event.teams?.away?.name||"").trim();
+ const competitionId=getCompetitionIdentity(event);
 
- if(!sport||!league||!home||!away)return [];
+ const home=String(
+  event.home_team||event.teams?.home?.name||""
+ ).trim();
 
- const bookmakers=Array.isArray(event.bookmakers)?event.bookmakers:[];
+ const away=String(
+  event.away_team||event.teams?.away?.name||""
+ ).trim();
+
+ if(!sport||!league||!competitionId||!home||!away)return [];
+
+ const bookmakers=Array.isArray(event.bookmakers)
+  ?event.bookmakers:[];
  const output=[];
 
  for(const bookmaker of bookmakers){
@@ -371,7 +585,7 @@ function splitBookmakerFixtures(event,date){
   output.push({
    id:String(event.id||""),
    home,away,timestamp,date,sport,league,
-   competitionId:getCompetitionIdentity(event),
+   competitionId,
    country:getCountry(event),
    source:bookmaker.key,
    sourceName:SOURCES[bookmaker.key]
@@ -382,25 +596,31 @@ function splitBookmakerFixtures(event,date){
 }
 
 function sameConditions(a,b){
- return a.sport===b.sport &&
-  a.competitionId===b.competitionId &&
-  a.date===b.date &&
-  a.timestamp===b.timestamp &&
+ return Boolean(a.competitionId)&&
+  Boolean(b.competitionId)&&
+  a.sport===b.sport&&
+  a.competitionId===b.competitionId&&
+  a.date===b.date&&
+  a.timestamp===b.timestamp&&
   a.source!==b.source;
 }
 
 function findPairs(fixtures){
  const verified=[];
  const potential=[];
+ const review=[];
  const events=new Map();
 
  for(const fixture of fixtures){
-  if(!events.has(fixture.id))events.set(fixture.id,[]);
+  if(!fixture.id)continue;
+
+  if(!events.has(fixture.id)){
+   events.set(fixture.id,[]);
+  }
+
   events.get(fixture.id).push(fixture);
  }
 
- /* A shared event ID is verified only when both selected
-    bookmaker associations are actually present. */
  for(const [eventId,rows] of events){
   const sporty=rows.find(x=>x.source==="sportybet_gh");
   const football=rows.find(x=>x.source==="footballcom_gh");
@@ -409,19 +629,22 @@ function findPairs(fixtures){
   if(!sameConditions(sporty,football))continue;
 
   const names=compareTeams(sporty,football);
-  if(!names.valid)continue;
 
   verified.push({
-   a:sporty,b:football,match:names,
+   a:sporty,b:football,
+   match:names,
    type:"Verified shared fixture"
   });
  }
 
- /* Different event IDs are only potential matches.
-    Always compare SportyBet home-to-Football.com home,
-    and away-to-away. Never reverse the teams. */
- const sportyRows=fixtures.filter(x=>x.source==="sportybet_gh");
- const footballRows=fixtures.filter(x=>x.source==="footballcom_gh");
+ const sportyRows=fixtures.filter(
+  x=>x.source==="sportybet_gh"
+ );
+
+ const footballRows=fixtures.filter(
+  x=>x.source==="footballcom_gh"
+ );
+
  const seen=new Set();
 
  for(const a of sportyRows){
@@ -429,51 +652,85 @@ function findPairs(fixtures){
    if(!a.id||!b.id||a.id===b.id)continue;
    if(!sameConditions(a,b))continue;
 
+   const homeDifferent=
+    teamNameSignature(a.home)!==
+    teamNameSignature(b.home);
+
+   const awayDifferent=
+    teamNameSignature(a.away)!==
+    teamNameSignature(b.away);
+
+   if(!homeDifferent&&!awayDifferent)continue;
+
    const key=[a.id,b.id].sort().join("|");
+
    if(seen.has(key))continue;
 
    const match=compareTeams(a,b);
-   if(!match.valid)continue;
 
-   seen.add(key);
-   potential.push({
-    a,b,match,
-    type:"Potential match"
-   });
+   if(match.valid){
+    seen.add(key);
+
+    potential.push({
+     a,b,match,
+     type:"Potential name match"
+    });
+
+   }else if(match.review){
+    seen.add(key);
+
+    review.push({
+     a,b,match,
+     type:"Needs review"
+    });
+   }
   }
  }
 
  return {
-  verified:verified.sort((a,b)=>b.match.score-a.match.score),
-  potential:potential.sort((a,b)=>b.match.score-a.match.score)
+  verified,
+  potential,
+  review
  };
 }
 
 function clock(ms){
  return new Date(ms).toLocaleTimeString([],{
-  hour:"2-digit",minute:"2-digit",
-  hour12:false,timeZone:"Africa/Accra"
+  hour:"2-digit",
+  minute:"2-digit",
+  hour12:false,
+  timeZone:"Africa/Accra"
  })+" Ghana time";
 }
 
 function escapeHTML(s){
  return String(s).replace(/[&<>"']/g,c=>({
-  "&":"&amp;","<":"&lt;",">":"&gt;",
-  '"':"&quot;","'":"&#39;"
+  "&":"&amp;",
+  "<":"&lt;",
+  ">":"&gt;",
+  '"':"&quot;",
+  "'":"&#39;"
  }[c]));
 }
 
 function renderPair(pair,index,type){
- const a=pair.a,b=pair.b,m=pair.match;
+ const a=pair.a;
+ const b=pair.b;
+ const m=pair.match;
+
  const isVerified=type==="verified";
- const list=isVerified?currentVerified:currentPairs;
- const id=isVerified?"verified":"potential";
+ const label=
+  type==="verified"?"Verified shared fixture":
+  type==="review"?"Needs review":
+  "Potential name match";
+
+ const id=type;
 
  return `
  <article class="result">
-  <span class="pill">${isVerified?"Verified shared fixture":"Potential match"}</span>
+  <span class="pill">${label}</span>
   <span class="pill">${escapeHTML(a.sport.replace(/_/g," "))}</span>
-  <span class="pill">Same league</span>
+  <span class="pill">Same competition</span>
   <span class="pill">Exact kickoff</span>
 
   <div class="teams">${escapeHTML(a.home)} vs ${escapeHTML(a.away)}</div>
@@ -489,8 +746,12 @@ function renderPair(pair,index,type){
    <div class="bar">Away team evidence<b>${escapeHTML(m.away.reason)}</b></div>
   </div>
 
-  <div class="small">Both teams passed their individual checks. Evidence score: ${m.score}/100.</div>
-  ${isVerified?'<div class="small" style="margin-top:5px">Both bookmaker listings belong to the same OddsRelay event ID.</div>':'<div class="small" style="margin-top:5px">These are separate event records. Review before treating them as confirmed.</div>'}
+  ${isVerified
+   ?'<div class="small">Both bookmaker listings belong to the same OddsRelay event ID. This is not a name-variation match.</div>'
+   :type==="review"
+    ?'<div class="small">Insufficient evidence for automatic matching. Manual verification is required.</div>'
+    :'<div class="small">Both team names passed their independent checks. These are separate event records with different name representations.</div>'
+  }
 
   <div class="actions">
    <button class="secondary" onclick="savePair('${id}',${index})">Save pair</button>
@@ -499,15 +760,27 @@ function renderPair(pair,index,type){
 }
 
 function savePair(type,index){
- const list=type==="verified"?currentVerified:currentPairs;
+ const list=
+  type==="verified"?currentVerified:
+  type==="review"?currentReview:
+  currentPairs;
+
  const pair=list[index];
+
  if(!pair)return;
 
  const saved=savedPairs();
+
  const key=[
-  type,pair.a.source,pair.b.source,
-  pair.a.id,pair.b.id,pair.a.competitionId,
-  pair.a.home,pair.a.away,pair.a.timestamp
+  type,
+  pair.a.source,
+  pair.b.source,
+  pair.a.id,
+  pair.b.id,
+  pair.a.competitionId,
+  pair.a.home,
+  pair.a.away,
+  pair.a.timestamp
  ].join("|");
 
  if(saved.some(x=>x.key===key)){
@@ -516,57 +789,85 @@ function savePair(type,index){
  }
 
  saved.unshift({
-  key,type,a:pair.a,b:pair.b,
-  match:pair.match,savedAt:new Date().toISOString()
+  key,type,
+  a:pair.a,
+  b:pair.b,
+  match:pair.match,
+  savedAt:new Date().toISOString()
  });
 
  localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+
  updateSavedCount();
  alert("Pair saved.");
 }
 
+function savedLabel(type){
+ if(type==="verified")return "Verified shared fixture";
+ if(type==="review")return "Needs review";
+ return "Potential name match";
+}
+
 function renderSaved(){
  const saved=savedPairs();
+
  $("savedResults").classList.remove("hidden");
 
- $("savedResults").innerHTML=saved.length?saved.map((p,i)=>
-  <article class="result">
-   <span class="pill">${p.type==="verified"?"Verified shared fixture":"Potential match"}</span>
-   <div class="teams">${escapeHTML(p.a.home)} vs ${escapeHTML(p.a.away)}</div>
-   <div class="meta">${escapeHTML(p.a.sourceName)} · ${escapeHTML(p.a.league)} · ${clock(p.a.timestamp)}</div>
-   <hr>
-   <div class="teams">${escapeHTML(p.b.home)} vs ${escapeHTML(p.b.away)}</div>
-   <div class="meta">${escapeHTML(p.b.sourceName)} · ${escapeHTML(p.b.league)} · ${clock(p.b.timestamp)}</div>
-   <button class="secondary" onclick="removeSaved(${i})">Remove saved pair</button>
-  </article>).join(""):'<div class="empty">No saved pairs yet.</div>';
+ $("savedResults").innerHTML=saved.length
+  ?saved.map((p,i)=>`
+   <article class="result">
+    <span class="pill">${savedLabel(p.type)}</span>
+    <div class="teams">${escapeHTML(p.a.home)} vs ${escapeHTML(p.a.away)}</div>
+    <div class="meta">${escapeHTML(p.a.sourceName)} · ${escapeHTML(p.a.league)} · ${clock(p.a.timestamp)}</div>
+    <hr>
+    <div class="teams">${escapeHTML(p.b.home)} vs ${escapeHTML(p.b.away)}</div>
+    <div class="meta">${escapeHTML(p.b.sourceName)} · ${escapeHTML(p.b.league)} · ${clock(p.b.timestamp)}</div>
+    <button class="secondary" onclick="removeSaved(${i})">Remove saved pair</button>
+   </article>
+  `).join("")
+  :'<div class="empty">No saved pairs yet.</div>';
 }
 
 function removeSaved(index){
  const saved=savedPairs();
+
  saved.splice(index,1);
+
  localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
+
  updateSavedCount();
  renderSaved();
 }
+
 $("showSaved").addEventListener("click",renderSaved);
 
 function renderFixtures(fixtures){
- $("fixtureList").innerHTML=fixtures.length?fixtures.map(f=>
-  <div style="padding:8px 0;border-bottom:1px solid #263550">
-   <b>${escapeHTML(f.home)} vs ${escapeHTML(f.away)}</b>
-   <div class="meta">${escapeHTML(f.sourceName)} · ${escapeHTML(f.sport)} · ${escapeHTML(f.league)} · ${clock(f.timestamp)}</div>
-  </div>).join(""):"No fixtures returned.";
+ $("fixtureList").innerHTML=fixtures.length
+  ?fixtures.map(f=>`
+   <div style="padding:8px 0;border-bottom:1px solid #263550">
+    <b>${escapeHTML(f.home)} vs ${escapeHTML(f.away)}</b>
+    <div class="meta">${escapeHTML(f.sourceName)} · ${escapeHTML(f.sport)} · ${escapeHTML(f.league)} · ${clock(f.timestamp)}</div>
+   </div>
+  `).join("")
+  :"No fixtures returned.";
 }
 
 function selectedSports(){
- const checked=[...document.querySelectorAll("#sportOptions input:checked")].map(x=>x.value);
+ const checked=[
+  ...document.querySelectorAll("#sportOptions input:checked")
+ ].map(x=>x.value);
+
  if(checked.includes("all")||checked.length===0)return SPORTS;
+
  return checked.filter(x=>SPORTS.includes(x));
 }
 
 document.querySelectorAll("#sportOptions input").forEach(input=>{
  input.addEventListener("change",()=>{
-  const all=document.querySelector('#sportOptions input[value="all"]');
+  const all=document.querySelector(
+   '#sportOptions input[value="all"]'
+  );
+
   if(input.value==="all"&&input.checked){
    document.querySelectorAll("#sportOptions input").forEach(x=>{
     if(x.value!=="all")x.checked=false;
@@ -575,13 +876,20 @@ document.querySelectorAll("#sportOptions input").forEach(input=>{
    all.checked=false;
   }
 
-  const others=[...document.querySelectorAll("#sportOptions input")].filter(x=>x.value!=="all");
-  if(!others.some(x=>x.checked))all.checked=true;
+  const others=[
+   ...document.querySelectorAll("#sportOptions input")
+  ].filter(x=>x.value!=="all");
+
+  if(!others.some(x=>x.checked)){
+   all.checked=true;
+  }
  });
 });
 
 async function scan(){
  const date=$("scanDate").value;
+ const bookmakerChoice=$("bookmakerSelect").value;
+
  if(!date){
   $("status").textContent="Please choose a date.";
   return;
@@ -590,57 +898,122 @@ async function scan(){
  const sports=selectedSports();
 
  $("scanBtn").disabled=true;
- $("status").textContent="Loading bookmaker fixtures from OddsRelay...";
- $("results").innerHTML='<div class="empty">Checking fixtures and matching conditions...</div>';
- $("verifiedResults").innerHTML='<div class="empty">Checking shared bookmaker listings...</div>';
+
+ $("status").textContent=
+  "Loading selected bookmaker fixtures from OddsRelay...";
+
+ $("results").innerHTML=
+  '<div class="empty">Checking name variations and fixture conditions...</div>';
+
+ $("verifiedResults").innerHTML=
+  '<div class="empty">Checking shared bookmaker listings...</div>';
+
+ $("reviewResults").innerHTML=
+  '<div class="empty">Checking uncertain similarities...</div>';
 
  try{
   const response=await fetch(
-   ${ENDPOINT}?date=${encodeURIComponent(date)},
+   `${ENDPOINT}?date=${encodeURIComponent(date)}&bookmaker=${encodeURIComponent(bookmakerChoice)}`,
    {cache:"no-store"}
   );
 
   const data=await response.json();
 
   if(!response.ok){
-   throw new Error(data.error||"Fixture service returned HTTP "+response.status);
+   throw new Error(
+    data.error||"Fixture service returned HTTP "+response.status
+   );
   }
 
-  const events=Array.isArray(data.response)?data.response:
+  const events=Array.isArray(data.response)
+   ?data.response:
    Array.isArray(data.data)?data.data:null;
 
-  if(!events)throw new Error("OddsRelay response format was not recognised.");
+  if(!events){
+   throw new Error("OddsRelay response format was not recognised.");
+  }
 
-  const selectedEvents=events.filter(event=>sports.includes(getSport(event)));
+  const selectedEvents=events.filter(event=>
+   sports.includes(getSport(event))
+  );
 
-  currentFixtures=selectedEvents.flatMap(event=>splitBookmakerFixtures(event,date));
+  currentFixtures=selectedEvents.flatMap(event=>
+   splitBookmakerFixtures(event,date)
+  );
 
   $("fixtureCount").textContent=currentFixtures.length;
+
   renderFixtures(currentFixtures);
 
-  const matches=findPairs(currentFixtures);
-  currentVerified=matches.verified;
-  currentPairs=matches.potential;
+  if(bookmakerChoice==="both"){
+   const matches=findPairs(currentFixtures);
 
-  $("pairCount").textContent=currentVerified.length+currentPairs.length;
+   currentVerified=matches.verified;
+   currentPairs=matches.potential;
+   currentReview=matches.review;
 
-  $("verifiedResults").innerHTML=currentVerified.length
-   ?currentVerified.map((p,i)=>renderPair(p,i,"verified")).join("")
-   :'<div class="empty">No verified shared fixtures found for the selected sports and date.</div>';
+   $("pairCount").textContent=
+    currentVerified.length+currentPairs.length;
 
-  $("results").innerHTML=currentPairs.length
-   ?currentPairs.map((p,i)=>renderPair(p,i,"potential")).join("")
-   :'<div class="empty">No potential matches found. The scanner requires the same sport, competition, date, exact kickoff time, and independent home-and-away team evidence.</div>';
+   $("verifiedSection").classList.remove("hidden");
+   $("potentialSection").classList.remove("hidden");
+   $("reviewSection").classList.remove("hidden");
 
-  const pages=data.pagesLoaded? · ${data.pagesLoaded} pages loaded:"";
-  const complete=data.complete===false?" · More pages may remain":"";
+   $("verifiedResults").innerHTML=currentVerified.length
+    ?currentVerified.map((p,i)=>
+      renderPair(p,i,"verified")
+     ).join("")
+    :'<div class="empty">No shared bookmaker listings found.</div>';
 
-  $("status").textContent=
-   Scan complete. ${selectedEvents.length} events checked across ${sports.length} selected sport(s). ${currentFixtures.length} bookmaker listings. ${currentVerified.length} verified shared fixtures and ${currentPairs.length} potential matches.${pages}${complete};
+   $("results").innerHTML=currentPairs.length
+    ?currentPairs.map((p,i)=>
+      renderPair(p,i,"potential")
+     ).join("")
+    :'<div class="empty">No qualifying name-variation matches found. Identical team names and uncertain matches are excluded.</div>';
+
+   $("reviewResults").innerHTML=currentReview.length
+    ?currentReview.map((p,i)=>
+      renderPair(p,i,"review")
+     ).join("")
+    :'<div class="empty">No uncertain similarities found.</div>';
+
+  }else{
+   currentVerified=[];
+   currentPairs=[];
+   currentReview=[];
+
+   $("pairCount").textContent="0";
+
+   $("verifiedSection").classList.add("hidden");
+   $("potentialSection").classList.add("hidden");
+   $("reviewSection").classList.add("hidden");
+  }
+
+  const pages=data.pagesLoaded
+   ?` · ${data.pagesLoaded} pages loaded`:"";
+
+  const complete=data.complete===false
+   ?" · More pages may remain":"";
+
+  const bookmakerName=bookmakerChoice==="both"
+   ?"Both bookmakers"
+   :SOURCES[bookmakerChoice];
+
+  if(bookmakerChoice==="both"){
+   $("status").textContent=
+    `Scan complete. ${selectedEvents.length} events checked across ${sports.length} selected sport(s). ${currentFixtures.length} bookmaker listings. ${currentVerified.length} shared listings, ${currentPairs.length} potential name matches and ${currentReview.length} requiring review.${pages}${complete}`;
+  }else{
+   $("status").textContent=
+    `Scan complete. ${bookmakerName} only. ${selectedEvents.length} events checked across ${sports.length} selected sport(s). ${currentFixtures.length} fixtures loaded. Cross-bookmaker comparison was not performed.${pages}${complete}`;
+  }
 
  }catch(error){
-  $("status").textContent="Could not complete scan: "+error.message;
-  $("results").innerHTML='<div class="empty">Please check the connection and try again. Send me the error if the problem continues.</div>';
+  $("status").textContent=
+   "Could not complete scan: "+error.message;
+
+  $("results").innerHTML=
+   '<div class="empty">Please check the connection and try again. Send me the error if the problem continues.</div>';
+
  }finally{
   $("scanBtn").disabled=false;
  }
