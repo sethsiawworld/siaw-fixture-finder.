@@ -1,4 +1,3 @@
-
 export default async (request) => {
   const headers = {
     "Content-Type": "application/json",
@@ -17,27 +16,10 @@ export default async (request) => {
     "tennis"
   ];
 
-  const BOOKMAKERS = [
+  const ALL_BOOKMAKERS = [
     "sportybet_gh",
     "footballcom_gh"
   ];
-
-  const API_HEADERS = {
-    "Authorization": `Bearer ${Netlify.env.get("ODDSRELAY_API_KEY") || ""}`,
-    "Accept": "application/json",
-    "Accept-Encoding": "gzip"
-  };
-
-  async function readJSON(response) {
-    return await response.json().catch(() => ({}));
-  }
-
-  function getError(data, fallback) {
-    return data.message ||
-      data.error ||
-      data.code ||
-      fallback;
-  }
 
   function validDate(value) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
@@ -57,7 +39,14 @@ export default async (request) => {
     return [];
   }
 
-  function normaliseHistoricalEvent(record) {
+  function getError(data, fallback) {
+    return data.message ||
+      data.error ||
+      data.code ||
+      fallback;
+  }
+
+  function normaliseHistoricalEvent(record, selectedBookmakers) {
     const event = record.event &&
       typeof record.event === "object"
       ? { ...record.event }
@@ -70,7 +59,7 @@ export default async (request) => {
 
     event.bookmakers = Array.isArray(bookmakerRows)
       ? bookmakerRows.filter(bookmaker =>
-          BOOKMAKERS.includes(bookmaker.key)
+          selectedBookmakers.includes(bookmaker.key)
         )
       : [];
 
@@ -79,66 +68,12 @@ export default async (request) => {
     return event;
   }
 
-  async function getQuote(url) {
-    const quoteUrl = new URL(url);
-    quoteUrl.searchParams.set("quote", "true");
-
-    const response = await fetch(quoteUrl, {
-      headers: API_HEADERS
-    });
-
-    const quote = await readJSON(response);
-
-    if (!response.ok) {
-      throw new Error(
-        getError(quote, "Unable to check historical/live request cost.") +
-        " (HTTP " + response.status + ")"
-      );
-    }
-
-    if (
-      typeof quote.cost === "number" &&
-      typeof quote.remaining === "number" &&
-      quote.cost > quote.remaining
-    ) {
-      throw new Error(
-        "Insufficient OddsRelay tokens. Quoted cost: " +
-        quote.cost + "; remaining: " + quote.remaining
-      );
-    }
-
-    return quote;
-  }
-
-  async function getPage(url) {
-    // Check the price before spending tokens on this page.
-    const quote = await getQuote(url);
-
-    const response = await fetch(url, {
-      headers: API_HEADERS
-    });
-
-    const data = await readJSON(response);
-
-    if (!response.ok) {
-      throw new Error(
-        getError(data, "OddsRelay request failed.") +
-        " (HTTP " + response.status + ")"
-      );
-    }
-
-    return {
-      data,
-      quote,
-      cost: Number(
-        response.headers.get("X-Tokens-Cost") || 0
-      )
-    };
-  }
-
   try {
     const url = new URL(request.url);
+
     const date = url.searchParams.get("date");
+    const bookmakerChoice =
+      url.searchParams.get("bookmaker") || "both";
 
     if (!validDate(date)) {
       return new Response(
@@ -148,6 +83,20 @@ export default async (request) => {
         { status: 400, headers }
       );
     }
+
+    if (!["both", ...ALL_BOOKMAKERS].includes(bookmakerChoice)) {
+      return new Response(
+        JSON.stringify({
+          error: "Invalid bookmaker selection."
+        }),
+        { status: 400, headers }
+      );
+    }
+
+    const selectedBookmakers =
+      bookmakerChoice === "both"
+        ? [...ALL_BOOKMAKERS]
+        : [bookmakerChoice];
 
     const apiKey = Netlify.env.get("ODDSRELAY_API_KEY");
 
@@ -160,7 +109,73 @@ export default async (request) => {
       );
     }
 
-    // Ghana uses UTC+0. Use the UTC calendar date for comparison.
+    const API_HEADERS = {
+      "Authorization": `Bearer ${apiKey}`,
+      "Accept": "application/json",
+      "Accept-Encoding": "gzip"
+    };
+
+    async function readJSON(response) {
+      return await response.json().catch(() => ({}));
+    }
+
+    async function getQuote(requestUrl) {
+      const quoteUrl = new URL(requestUrl);
+      quoteUrl.searchParams.set("quote", "true");
+
+      const response = await fetch(quoteUrl, {
+        headers: API_HEADERS
+      });
+
+      const quote = await readJSON(response);
+
+      if (!response.ok) {
+        throw new Error(
+          getError(quote, "Unable to check historical/live request cost.") +
+          " (HTTP " + response.status + ")"
+        );
+      }
+
+      if (
+        typeof quote.cost === "number" &&
+        typeof quote.remaining === "number" &&
+        quote.cost > quote.remaining
+      ) {
+        throw new Error(
+          "Insufficient OddsRelay tokens. Quoted cost: " +
+          quote.cost + "; remaining: " + quote.remaining
+        );
+      }
+
+      return quote;
+    }
+
+    async function getPage(requestUrl) {
+      const quote = await getQuote(requestUrl);
+
+      const response = await fetch(requestUrl, {
+        headers: API_HEADERS
+      });
+
+      const data = await readJSON(response);
+
+      if (!response.ok) {
+        throw new Error(
+          getError(data, "OddsRelay request failed.") +
+          " (HTTP " + response.status + ")"
+        );
+      }
+
+      return {
+        data,
+        quote,
+        cost: Number(
+          response.headers.get("X-Tokens-Cost") || 0
+        )
+      };
+    }
+
+    // Ghana uses UTC+0.
     const today = new Date().toISOString().slice(0, 10);
     const isHistorical = date < today;
 
@@ -176,18 +191,16 @@ export default async (request) => {
     const maxPages = 30;
 
     if (isHistorical) {
-      /*
-       * PAST DATES:
-       * Use OddsRelay Historical Closing.
-       * This returns events that kicked off on the selected UTC day.
-       */
       const baseUrl = new URL(
         "https://api.oddsrelay.io/v2/historical/closing"
       );
 
       baseUrl.searchParams.set("region", "gh");
       baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set("bookmakers", BOOKMAKERS.join(","));
+      baseUrl.searchParams.set(
+        "bookmakers",
+        selectedBookmakers.join(",")
+      );
       baseUrl.searchParams.set("date", date);
       baseUrl.searchParams.set("limit", "50");
 
@@ -207,7 +220,10 @@ export default async (request) => {
         const records = extractEvents(data);
 
         for (const record of records) {
-          const event = normaliseHistoricalEvent(record);
+          const event = normaliseHistoricalEvent(
+            record,
+            selectedBookmakers
+          );
 
           if (!event.id || !event.bookmakers.length) continue;
 
@@ -231,17 +247,16 @@ export default async (request) => {
       } while (nextCursor && pagesLoaded < maxPages);
 
     } else {
-      /*
-       * TODAY OR FUTURE:
-       * Use the normal live raw OddsRelay endpoint.
-       */
       const baseUrl = new URL(
         "https://api.oddsrelay.io/v2/odds/raw"
       );
 
       baseUrl.searchParams.set("region", "gh");
       baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set("bookmakers", BOOKMAKERS.join(","));
+      baseUrl.searchParams.set(
+        "bookmakers",
+        selectedBookmakers.join(",")
+      );
       baseUrl.searchParams.set(
         "commenceTimeFrom",
         date + "T00:00:00Z"
@@ -270,17 +285,17 @@ export default async (request) => {
         for (const event of records) {
           if (!event.id) continue;
 
-          const selectedBookmakers = (
+          const selectedRows = (
             event.bookmakers || []
           ).filter(bookmaker =>
-            BOOKMAKERS.includes(bookmaker.key)
+            selectedBookmakers.includes(bookmaker.key)
           );
 
-          if (!selectedBookmakers.length) continue;
+          if (!selectedRows.length) continue;
 
           eventsById.set(String(event.id), {
             ...event,
-            bookmakers: selectedBookmakers,
+            bookmakers: selectedRows,
             source: "OddsRelay Ghana Live"
           });
         }
@@ -301,6 +316,7 @@ export default async (request) => {
     const fixtures = Array.from(eventsById.values());
 
     const sportCounts = {};
+
     const bookmakerCounts = {
       sportybet_gh: 0,
       footballcom_gh: 0
@@ -338,11 +354,13 @@ export default async (request) => {
         region: "gh",
         date,
         historical: isHistorical,
+        bookmakerSelection: bookmakerChoice,
+        selectedBookmakers,
         historyNote: isHistorical
           ? "Past fixtures retrieved from the historical closing archive."
           : "Fixtures retrieved from the live raw feed.",
         sports: SPORTS,
-        bookmakers: BOOKMAKERS,
+        bookmakers: selectedBookmakers,
         totalEvents: fixtures.length,
         sportCounts,
         bookmakerCounts,
