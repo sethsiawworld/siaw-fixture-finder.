@@ -1,4 +1,3 @@
-
 export default async (request) => {
   const headers = {
     "Content-Type": "application/json",
@@ -17,7 +16,7 @@ export default async (request) => {
     "tennis"
   ];
 
-  const BOOKMAKERS = [
+  const ALL_BOOKMAKERS = [
     "sportybet_gh",
     "footballcom_gh"
   ];
@@ -57,7 +56,7 @@ export default async (request) => {
     return [];
   }
 
-  function normaliseHistoricalEvent(record) {
+  function normaliseHistoricalEvent(record, selectedBookmakers) {
     const event = record.event &&
       typeof record.event === "object"
       ? { ...record.event }
@@ -70,7 +69,7 @@ export default async (request) => {
 
     event.bookmakers = Array.isArray(bookmakerRows)
       ? bookmakerRows.filter(bookmaker =>
-          BOOKMAKERS.includes(bookmaker.key)
+          selectedBookmakers.includes(bookmaker.key)
         )
       : [];
 
@@ -138,7 +137,30 @@ export default async (request) => {
 
   try {
     const url = new URL(request.url);
+
     const date = url.searchParams.get("date");
+
+    // Default to both to preserve existing behaviour.
+    const bookmakerChoice =
+      url.searchParams.get("bookmaker") || "both";
+
+    const BOOKMAKER_OPTIONS = {
+      both: ALL_BOOKMAKERS,
+      sportybet_gh: ["sportybet_gh"],
+      footballcom_gh: ["footballcom_gh"]
+    };
+
+    if (!BOOKMAKER_OPTIONS[bookmakerChoice]) {
+      return new Response(
+        JSON.stringify({
+          error: "Invalid bookmaker selection. Choose both, sportybet_gh, or footballcom_gh."
+        }),
+        { status: 400, headers }
+      );
+    }
+
+    const SELECTED_BOOKMAKERS =
+      BOOKMAKER_OPTIONS[bookmakerChoice];
 
     if (!validDate(date)) {
       return new Response(
@@ -179,7 +201,7 @@ export default async (request) => {
       /*
        * PAST DATES:
        * Use OddsRelay Historical Closing.
-       * This returns events that kicked off on the selected UTC day.
+       * Request only the selected bookmaker(s).
        */
       const baseUrl = new URL(
         "https://api.oddsrelay.io/v2/historical/closing"
@@ -187,7 +209,10 @@ export default async (request) => {
 
       baseUrl.searchParams.set("region", "gh");
       baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set("bookmakers", BOOKMAKERS.join(","));
+      baseUrl.searchParams.set(
+        "bookmakers",
+        SELECTED_BOOKMAKERS.join(",")
+      );
       baseUrl.searchParams.set("date", date);
       baseUrl.searchParams.set("limit", "50");
 
@@ -207,7 +232,10 @@ export default async (request) => {
         const records = extractEvents(data);
 
         for (const record of records) {
-          const event = normaliseHistoricalEvent(record);
+          const event = normaliseHistoricalEvent(
+            record,
+            SELECTED_BOOKMAKERS
+          );
 
           if (!event.id || !event.bookmakers.length) continue;
 
@@ -234,6 +262,7 @@ export default async (request) => {
       /*
        * TODAY OR FUTURE:
        * Use the normal live raw OddsRelay endpoint.
+       * Request only the selected bookmaker(s).
        */
       const baseUrl = new URL(
         "https://api.oddsrelay.io/v2/odds/raw"
@@ -241,15 +270,21 @@ export default async (request) => {
 
       baseUrl.searchParams.set("region", "gh");
       baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set("bookmakers", BOOKMAKERS.join(","));
+      baseUrl.searchParams.set(
+        "bookmakers",
+        SELECTED_BOOKMAKERS.join(",")
+      );
+
       baseUrl.searchParams.set(
         "commenceTimeFrom",
         date + "T00:00:00Z"
       );
+
       baseUrl.searchParams.set(
         "commenceTimeTo",
         date + "T23:59:59Z"
       );
+
       baseUrl.searchParams.set("limit", "250");
 
       do {
@@ -273,7 +308,7 @@ export default async (request) => {
           const selectedBookmakers = (
             event.bookmakers || []
           ).filter(bookmaker =>
-            BOOKMAKERS.includes(bookmaker.key)
+            SELECTED_BOOKMAKERS.includes(bookmaker.key)
           );
 
           if (!selectedBookmakers.length) continue;
@@ -301,6 +336,7 @@ export default async (request) => {
     const fixtures = Array.from(eventsById.values());
 
     const sportCounts = {};
+
     const bookmakerCounts = {
       sportybet_gh: 0,
       footballcom_gh: 0
@@ -335,14 +371,19 @@ export default async (request) => {
         source: isHistorical
           ? "OddsRelay Ghana Historical Closing"
           : "OddsRelay Ghana Live",
+
         region: "gh",
         date,
         historical: isHistorical,
+
+        bookmakerChoice,
+        bookmakers: SELECTED_BOOKMAKERS,
+
         historyNote: isHistorical
           ? "Past fixtures retrieved from the historical closing archive."
           : "Fixtures retrieved from the live raw feed.",
+
         sports: SPORTS,
-        bookmakers: BOOKMAKERS,
         totalEvents: fixtures.length,
         sportCounts,
         bookmakerCounts,
