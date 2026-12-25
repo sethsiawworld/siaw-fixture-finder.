@@ -524,8 +524,46 @@ function getCountry(event){
  return String(country.name||country.code||"");
 }
 
+
 function getCompetitionIdentity(event){
+ const name=getLeagueName(event);
+ const country=clean(getCountry(event));
+
+ /*
+  Prefer the actual competition name.
+  This allows Sbl and SBL to be treated as the same
+  competition, regardless of differences in capitalisation
+  or provider competition keys.
+ */
+ if(name){
+  return "name:"+clean(name)+":"+country;
+ }
+
+ /*
+  Use the league ID only when a competition name
+  is unavailable.
+ */
+ const league=event.league||{};
+
+ if(
+  league.id!==undefined&&
+  league.id!==null&&
+  String(league.id).trim()!==""
+ ){
+  return "league:"+String(league.id).trim()+":"+country;
+ }
+
+ /*
+  Use the competition key only as a final fallback.
+ */
  const key=String(event.competition_key||"").trim();
+
+ if(key&&!isGenericCompetition(key)){
+  return "key:"+clean(key);
+ }
+
+ return "";
+}
 
  if(key&&!isGenericCompetition(key)){
   return "key:"+clean(key);
