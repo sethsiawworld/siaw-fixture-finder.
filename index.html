@@ -1,0 +1,184 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101827">
+<title>Siaw Fixture Finder</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1220;color:#edf3ff;font-family:Arial,sans-serif}
+header{padding:25px 18px;background:#111d31;border-bottom:1px solid #263750}
+h1{margin:0;color:#65d6a5;font-size:25px}
+header p{color:#aab9ce;margin:8px 0 0;font-size:13px}
+main{max-width:850px;margin:auto;padding:16px}
+.card{background:#142137;border:1px solid #293c58;border-radius:14px;padding:17px;margin:14px 0}
+h2{font-size:17px;margin:0 0 12px;color:#75ddb1}
+p.help{font-size:13px;color:#aab9ce;line-height:1.5}
+label{display:block;font-size:13px;color:#c6d3e5;margin:12px 0 6px}
+input,textarea,select{width:100%;padding:12px;border-radius:9px;border:1px solid #40516c;background:#0b1526;color:white;font-size:15px}
+textarea{min-height:125px;resize:vertical}
+button{width:100%;padding:13px;border:0;border-radius:9px;background:#45c995;color:#071b15;font-weight:bold;font-size:15px;margin-top:13px}
+button.secondary{background:#29415f;color:white}
+button:disabled{opacity:.5}
+.status{font-size:13px;color:#aab9ce;margin-top:10px;white-space:pre-wrap}
+.result{padding:12px;margin:10px 0;background:#0c192b;border:1px solid #30445f;border-radius:10px}
+.score{color:#68dfaa;font-weight:bold}
+.small{font-size:12px;color:#aab9ce;line-height:1.5}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+footer{padding:20px;text-align:center;color:#8495ac;font-size:11px}
+</style>
+</head>
+<body>
+<header>
+<h1>⚽ Siaw Fixture Finder</h1>
+<p>DETECT • COMPARE • INVESTIGATE</p>
+</header>
+<main>
+<section class="card">
+<h2>1. Automatic football fixtures</h2>
+<p class="help">Load fixtures from API-Football through your secure Netlify connection.</p>
+<label for="fixtureDate">Choose fixture date</label>
+<input id="fixtureDate" type="date">
+<button id="loadBtn">LOAD FIXTURES</button>
+<div id="apiStatus" class="status">Ready. Choose a date and load fixtures.</div>
+<div id="apiResults"></div>
+</section>
+
+<section class="card">
+<h2>2. Compare bookmaker fixtures</h2>
+<p class="help">Copy and paste fixture lists from SportyBet and Football.com. The scanner checks similar team names and reversed home/away order.</p>
+<label for="sporty">SportyBet fixtures</label>
+<textarea id="sporty" placeholder="Example:
+Arsenal vs Chelsea
+Real Madrid vs Barcelona"></textarea>
+<label for="football">Football.com fixtures</label>
+<textarea id="football" placeholder="Paste the other website's fixtures here"></textarea>
+<div class="row">
+<div>
+<label for="threshold">Minimum similarity</label>
+<select id="threshold">
+<option value="55">55% - More matches</option>
+<option value="65" selected>65% - Balanced</option>
+<option value="75">75% - Strict</option>
+<option value="85">85% - Very strict</option>
+</select>
+</div>
+<div>
+<label for="timeTolerance">Kickoff time tolerance</label>
+<select id="timeTolerance">
+<option value="ignore">Ignore time</option>
+<option value="6">Within 6 hours</option>
+<option value="24">Within 24 hours</option>
+<option value="48">Within 48 hours</option>
+</select>
+</div>
+</div>
+<button id="scanBtn">SCAN FOR SIMILAR FIXTURES</button>
+<button class="secondary" id="clearBtn">CLEAR BOTH LISTS</button>
+<div id="scanStatus" class="status">No comparison yet.</div>
+<div id="scanResults"></div>
+</section>
+
+<section class="card">
+<h2>How to use the results</h2>
+<p class="help">A high similarity score is a possible match, not proof. Always confirm the competition, date, kickoff time and event details on the original bookmaker websites.</p>
+<p class="small">This app does not directly access or scrape SportyBet or Football.com. You provide the fixture lists by pasting their text.</p>
+</section>
+</main>
+<footer>SIAW FIXTURE FINDER • FOR FIXTURE IDENTIFICATION ONLY</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const today = new Date();
+$("fixtureDate").value = new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+
+function clean(s){
+ return (s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/&/g," and ").replace(/\b(fc|cf|sc|afc|club|football club)\b/g,"").replace(/[^a-z0-9 ]/g," ").replace(/\s+/g," ").trim();
+}
+function similarity(a,b){
+ a=clean(a);b=clean(b);
+ if(!a||!b)return 0;
+ if(a===b)return 1;
+ const A=a.split(" "),B=b.split(" ");
+ const intersection=A.filter(x=>B.includes(x)).length;
+ const dice=(2*intersection)/(A.length+B.length);
+ const dist=levenshtein(a,b);
+ const edit=1-dist/Math.max(a.length,b.length);
+ return Math.max(dice,edit);
+}
+function levenshtein(a,b){
+ const dp=Array.from({length:b.length+1},(_,i)=>[i]);
+ for(let j=0;j<=a.length;j++)dp[0][j]=j;
+ for(let i=1;i<=b.length;i++){
+  for(let j=1;j<=a.length;j++){
+   dp[i][j]=Math.min(dp[i-1][j]+1,dp[i][j-1]+1,dp[i-1][j-1]+(b[i-1]===a[j-1]?0:1));
+  }
+ }
+ return dp[b.length][a.length];
+}
+function parseLines(text){
+ return text.split(/\n/).map(line=>line.trim()).filter(line=>line.length>2).map(line=>{
+  let parts=line.split(/\s+(?:vs?\.?|v|[-–—])\s+/i);
+  if(parts.length<2)return null;
+  return {raw:line,home:parts[0].trim(),away:parts.slice(1).join(" ").trim()};
+ }).filter(Boolean);
+}
+function compare(a,b){
+ const direct=(similarity(a.home,b.home)+similarity(a.away,b.away))/2;
+ const reverse=(similarity(a.home,b.away)+similarity(a.away,b.home))/2;
+ return reverse>direct?{score:reverse,reversed:true}:{score:direct,reversed:false};
+}
+$("scanBtn").addEventListener("click",()=>{
+ const A=parseLines($("sporty").value),B=parseLines($("football").value);
+ const min=Number($("threshold").value)/100;
+ const found=[];
+ let checked=0;
+ for(const a of A)for(const b of B){
+  checked++;
+  const match=compare(a,b);
+  if(match.score>=min)found.push({a,b,...match});
+ }
+ found.sort((x,y)=>y.score-x.score);
+ $("scanStatus").textContent=`Checked ${checked} combinations • Found ${found.length} possible matches.`;
+ $("scanResults").innerHTML=found.length?found.map(x=>`
+  <div class="result">
+   <div><b>SportyBet:</b> ${escapeHtml(x.a.raw)}</div>
+   <div><b>Football.com:</b> ${escapeHtml(x.b.raw)}</div>
+   <p class="score">${Math.round(x.score*100)}% name similarity ${x.reversed?"• Reversed home/away": "• Same home/away order"}</p>
+  </div>`).join(""):`<p class="help">No likely matches found. Try a lower similarity threshold or check the pasted fixture format.</p>`;
+});
+function escapeHtml(s){
+ return s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+$("clearBtn").addEventListener("click",()=>{
+ $("sporty").value="";$("football").value="";
+ $("scanResults").innerHTML="";$("scanStatus").textContent="Lists cleared.";
+});
+
+$("loadBtn").addEventListener("click",async()=>{
+ const date=$("fixtureDate").value;
+ if(!date){$("apiStatus").textContent="Please choose a date.";return;}
+ $("loadBtn").disabled=true;
+ $("apiStatus").textContent="Loading fixtures...";
+ $("apiResults").innerHTML="";
+ try{
+  const response=await fetch(`/.netlify/functions/fixtures?date=${encodeURIComponent(date)}`);
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||"Could not load fixtures.");
+  const fixtures=data.response||[];
+  $("apiStatus").textContent=`Loaded ${fixtures.length} fixtures for ${date}.`;
+  $("apiResults").innerHTML=fixtures.map(f=>`
+   <div class="result">
+    <b>${escapeHtml(f.teams.home.name)} vs ${escapeHtml(f.teams.away.name)}</b>
+    <div class="small">${escapeHtml(f.league.name)} • ${new Date(f.fixture.date).toLocaleString()}</div>
+   </div>`).join("")||'<p class="help">No fixtures returned for this date.</p>';
+ }catch(error){
+  $("apiStatus").textContent="Error: "+error.message;
+ }finally{$("loadBtn").disabled=false;}
+});
+</script>
+</body>
+</html>
