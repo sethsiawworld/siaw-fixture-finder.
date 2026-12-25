@@ -178,7 +178,11 @@ function clean(s){
 /* These are club labels, not identity-bearing team words. */
 const generic=new Set([
  "fc","cf","sc","ac","club","football","soccer","team",
- "the","afc","fk","sv","if","bk","bc"
+ "the","afc","fk","sv","if","bk","bc",
+
+ /* Gender labels are not team identity evidence. */
+ "w","women","woman","female","ladies",
+ "m","men","man","male"
 ]);
 
 /* Only well-established short forms are expanded. */
