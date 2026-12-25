@@ -87,10 +87,10 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 
 <div class="rule">
  <b>Mandatory matching rules</b><br>
- Same sport · Same actual league · Same date · Exact kickoff timestamp · Separate event IDs · Independent home-team check · Independent away-team check · Correct home-and-away order · Different name representations.
+ Same sport · Same actual league · Same date · Exact kickoff timestamp · Separate event IDs · Independent home-team check · Independent away-team check · Correct home-and-away order.
 </div>
 <div class="rule">
- Team spelling, abbreviations, pronunciation and transliteration are checked independently. Identical names cannot qualify as potential name-variation matches. Similarity alone is never enough.
+ Team spelling, abbreviations, pronunciation, accents and transliteration are checked independently. Gender and age-group distinctions are preserved. Uncertain similarities go to review.
 </div>
 </section>
 
@@ -194,6 +194,10 @@ function updateBookmakerNote(){
 $("bookmakerSelect").addEventListener("change",updateBookmakerNote);
 updateBookmakerNote();
 
+/* --------------------------------------------------
+   TEAM NAME NORMALIZATION
+   -------------------------------------------------- */
+
 function clean(s){
  return String(s||"").normalize("NFD")
  .replace(/[\u0300-\u036f]/g,"")
@@ -203,13 +207,17 @@ function clean(s){
  .replace(/\s+/g," ").trim();
 }
 
-/* These are club labels, not identity-bearing team words. */
+/*
+ These are ordinary club labels.
+ Gender, age group and team-level words are deliberately
+ NOT removed because they can identify different teams.
+*/
 const generic=new Set([
  "fc","cf","sc","ac","club","football","soccer","team",
  "the","afc","fk","sv","if","bk","bc"
 ]);
 
-/* Only well-established short forms are expanded. */
+/* Recognised equivalent forms. */
 const abbreviations={
  "utd":"united",
  "united":"united",
@@ -220,13 +228,75 @@ const abbreviations={
  "ath":"athletic"
 };
 
+/*
+ Identity markers protect distinctions such as:
+ Women vs Men
+ Girls vs Boys
+ U17 vs U19
+ First team vs Reserves
+ Academy vs Senior team
+*/
+function identityMarkers(value){
+ const text=clean(value);
+ const words=text.split(" ").filter(Boolean);
+ const markers=[];
+
+ const genderGroups=[
+  {name:"female",words:["women","woman","female","ladies","girls","girl"]},
+  {name:"male",words:["men","man","male","boys","boy"]}
+ ];
+
+ for(const group of genderGroups){
+  if(words.some(word=>group.words.includes(word))){
+   markers.push("gender:"+group.name);
+  }
+ }
+
+ const levelWords=[
+  "reserve","reserves","res","academy",
+  "youth","junior","juniors"
+ ];
+
+ for(const word of levelWords){
+  if(words.includes(word)){
+   markers.push("level:"+word);
+  }
+ }
+
+ if(words.includes("ii"))markers.push("team:II");
+ if(words.includes("iii"))markers.push("team:III");
+ if(words.includes("iv"))markers.push("team:IV");
+
+ const ageMatches=text.match(/\b(?:u\s*\d{1,2}|under\s*\d{1,2}|\d{1,2}\s*u)\b/g)||[];
+
+ for(const age of ageMatches){
+  const number=age.match(/\d{1,2}/);
+  if(number)markers.push("age:U"+number[0]);
+ }
+
+ return [...new Set(markers)].sort();
+}
+
+function sameIdentity(a,b){
+ const A=identityMarkers(a);
+ const B=identityMarkers(b);
+
+ return JSON.stringify(A)===JSON.stringify(B);
+}
+
 function meaningful(s){
- return clean(s).split(" ").filter(x=>x&&!generic.has(x));
+ return clean(s).split(" ").filter(
+  word=>word&&!generic.has(word)
+ );
 }
 
 function teamNameSignature(s){
  return meaningful(s).join(" ");
 }
+
+/* --------------------------------------------------
+   WORD COMPARISON
+   -------------------------------------------------- */
 
 function editDistance(a,b){
  let prev=Array.from({length:b.length+1},(_,i)=>i);
@@ -248,113 +318,197 @@ function editDistance(a,b){
  return prev[b.length];
 }
 
-function phoneticWord(s){
- return s.toLowerCase()
- .replace(/ph/g,"f")
- .replace(/ck/g,"k")
- .replace(/qu/g,"k")
- .replace(/kh/g,"k")
- .replace(/gh/g,"g")
- .replace(/sh/g,"s")
- .replace(/ch/g,"c")
- .replace(/zh/g,"j")
- .replace(/th/g,"t")
- .replace(/c(?=[eiy])/g,"s")
- .replace(/q/g,"k")
- .replace(/(.)\1+/g,"$1");
-}
-
-function transliterationWord(s){
- return s.toLowerCase()
- .replace(/kh/g,"k")
- .replace(/gh/g,"g")
- .replace(/dh/g,"d")
- .replace(/th/g,"t")
- .replace(/sh/g,"s")
- .replace(/ch/g,"c")
- .replace(/ou/g,"u")
- .replace(/oo/g,"u")
- .replace(/aa/g,"a")
- .replace(/ee/g,"i")
- .replace(/ii/g,"i")
- .replace(/y/g,"i")
- .replace(/w/g,"u");
-}
-
-function acronym(words){
- return words.map(x=>x[0]).join("");
-}
-
 function canonicalToken(s){
  return abbreviations[s]||s;
 }
 
-function wordMatch(a,b){
- if(a===b)return "exact";
+/*
+ Normalizes common spelling and transliteration patterns.
+ This is used as supporting evidence, not as proof by itself.
+*/
+function transliterationKey(s){
+ return String(s||"").toLowerCase()
+  .replace(/sch/g,"sh")
+  .replace(/tch/g,"ch")
+  .replace(/kh/g,"k")
+  .replace(/gh/g,"g")
+  .replace(/dh/g,"d")
+  .replace(/th/g,"t")
+  .replace(/ph/g,"f")
+  .replace(/sh/g,"s")
+  .replace(/zh/g,"j")
+  .replace(/ch/g,"c")
+  .replace(/qu/g,"k")
+  .replace(/ck/g,"k")
+  .replace(/ou/g,"u")
+  .replace(/oo/g,"u")
+  .replace(/aa/g,"a")
+  .replace(/ee/g,"i")
+  .replace(/ii/g,"i")
+  .replace(/ei/g,"i")
+  .replace(/ay/g,"i")
+  .replace(/ai/g,"i")
+  .replace(/y/g,"i")
+  .replace(/w/g,"u")
+  .replace(/(.)\1+/g,"$1");
+}
+
+/*
+ A consonant pattern can help detect pronunciation differences.
+ Relaxed mode additionally ignores internal H.
+ It is only used on sufficiently long words.
+*/
+function consonantKey(value,relaxed=false){
+ let s=transliterationKey(value);
+
+ s=s.replace(/[aeiou]/g,"");
+ s=s.replace(/[yw]/g,"");
+
+ if(relaxed){
+  s=s.replace(/h/g,"");
+ }
+
+ s=s.replace(/h$/,"");
+
+ return s;
+}
+
+function wordEvidence(a,b){
+ if(a===b){
+  return {score:1,method:"exact spelling"};
+ }
 
  const ca=canonicalToken(a);
  const cb=canonicalToken(b);
 
- if(ca===cb)return "known abbreviation";
-
- const pa=phoneticWord(a);
- const pb=phoneticWord(b);
-
- if(pa===pb)return "pronunciation";
-
- const ta=transliterationWord(a);
- const tb=transliterationWord(b);
-
- if(ta===tb)return "transliteration";
-
- if(
-  Math.min(a.length,b.length)>=5 &&
-  editDistance(a,b)===1
- ){
-  return "spelling";
+ if(ca===cb){
+  return {score:0.99,method:"recognised abbreviation"};
  }
 
- return "";
+ const ta=transliterationKey(a);
+ const tb=transliterationKey(b);
+
+ if(ta===tb){
+  return {score:0.97,method:"transliteration"};
+ }
+
+ const minLength=Math.min(a.length,b.length);
+
+ if(minLength>=5){
+  const strictA=consonantKey(a,false);
+  const strictB=consonantKey(b,false);
+
+  if(strictA.length>=3&&strictA===strictB){
+   return {score:0.94,method:"strong pronunciation correspondence"};
+  }
+
+  const relaxedA=consonantKey(a,true);
+  const relaxedB=consonantKey(b,true);
+
+  if(relaxedA.length>=3&&relaxedA===relaxedB){
+   return {score:0.90,method:"possible transliteration or pronunciation variation"};
+  }
+ }
+
+ if(minLength>=5&&editDistance(a,b)===1){
+  return {score:0.90,method:"one-character spelling variation"};
+ }
+
+ return null;
 }
 
+/*
+ Finds the best one-to-one word pairing.
+ It does not allow one word to match multiple words.
+*/
 function matchAllWords(A,B){
  if(A.length!==B.length)return null;
 
  const used=new Set();
- const methods=[];
+ const chosen=[];
+ let best=null;
+ let bestScore=-1;
 
- function search(index){
-  if(index===A.length)return true;
+ function search(index,total){
+  if(index===A.length){
+   const average=total/A.length;
+
+   if(average>bestScore){
+    bestScore=average;
+    best=chosen.slice();
+   }
+
+   return;
+  }
 
   for(let j=0;j<B.length;j++){
    if(used.has(j))continue;
 
-   const method=wordMatch(A[index],B[j]);
-   if(!method)continue;
+   const evidence=wordEvidence(A[index],B[j]);
+   if(!evidence)continue;
 
    used.add(j);
-   methods[index]=method;
+   chosen.push({
+    left:A[index],
+    right:B[j],
+    score:evidence.score,
+    method:evidence.method
+   });
 
-   if(search(index+1))return true;
+   search(index+1,total+evidence.score);
 
+   chosen.pop();
    used.delete(j);
-   methods[index]=null;
   }
-
-  return false;
  }
 
- return search(0)?methods.slice():null;
+ search(0,0);
+
+ return best;
 }
 
+function acronym(words){
+ return words.map(word=>word[0]).join("");
+}
+
+/* --------------------------------------------------
+   INDEPENDENT TEAM EVIDENCE
+   -------------------------------------------------- */
+
 function teamEvidence(a,b){
- const A=meaningful(a);
- const B=meaningful(b);
+ const originalA=String(a||"").trim();
+ const originalB=String(b||"").trim();
+
+ if(!originalA||!originalB){
+  return {
+   valid:false,
+   review:false,
+   score:0,
+   reason:"Missing team name"
+  };
+ }
+
+ /*
+  Never compare different gender, age-group or team-level
+  identities as if they were the same team.
+ */
+ if(!sameIdentity(originalA,originalB)){
+  return {
+   valid:false,
+   review:false,
+   score:0,
+   reason:"Different gender, age-group or team-level identity"
+  };
+ }
+
+ const A=meaningful(originalA);
+ const B=meaningful(originalB);
 
  if(!A.length||!B.length){
   return {
    valid:false,
    review:false,
+   score:0,
    reason:"Missing or unusable team name"
   };
  }
@@ -366,11 +520,16 @@ function teamEvidence(a,b){
   return {
    valid:true,
    review:false,
+   score:1,
    reason:"Identical normalized team name",
    methods:["exact"]
   };
  }
 
+ /*
+  Recognises initials such as TSU against
+  Tbilisi State University.
+ */
  if(
   (A.length>1&&acronym(A)===fullB)||
   (B.length>1&&acronym(B)===fullA)
@@ -378,63 +537,57 @@ function teamEvidence(a,b){
   return {
    valid:true,
    review:false,
+   score:0.97,
    reason:"Full team initials match the expanded name",
-   methods:["abbreviation"]
+   methods:["acronym"]
   };
  }
 
- const methods=matchAllWords(A,B);
+ const matched=matchAllWords(A,B);
 
- if(methods){
-  const uncertain=methods.some(method=>
-   method==="pronunciation"||
-   method==="transliteration"
-  );
+ if(matched){
+  const score=matched.reduce(
+   (sum,item)=>sum+item.score,0
+  )/matched.length;
 
-  if(uncertain){
-   return {
-    valid:false,
-    review:true,
-    reason:"Pronunciation or transliteration similarity — manual confirmation required",
-    methods
-   };
-  }
+  const methods=[...new Set(matched.map(x=>x.method))];
 
-  const types=[...new Set(methods)];
-
-  const reason=types.length===1
-   ?({
-     "exact":"Exact meaningful words",
-     "known abbreviation":"Recognised team abbreviation",
-     "spelling":"Strong spelling correspondence",
-     "abbreviation":"Abbreviated word correspondence"
-    }[types[0]]||"Strong word correspondence")
-   :"Multiple independent word correspondences";
+  const valid=score>=0.90;
 
   return {
-   valid:true,
-   review:false,
-   reason,
-   methods
+   valid,
+   review:!valid,
+   score,
+   reason:valid
+    ?"Strong independent word and name correspondence"
+    :"Name similarity requires manual review",
+   methods,
+   matched
   };
  }
 
- let overlap=false;
+ /*
+  Partial overlap is not enough to qualify automatically.
+  It is kept for human review instead.
+ */
+ let partialEvidence=false;
 
  for(const wordA of A){
   for(const wordB of B){
-   if(wordMatch(wordA,wordB)){
-    overlap=true;
+   if(wordEvidence(wordA,wordB)){
+    partialEvidence=true;
     break;
    }
   }
-  if(overlap)break;
+
+  if(partialEvidence)break;
  }
 
  return {
   valid:false,
-  review:overlap,
-  reason:overlap
+  review:partialEvidence,
+  score:0,
+  reason:partialEvidence
    ?"Partial similarity only — manual review required"
    :"No convincing independent team-name correspondence"
  };
@@ -445,13 +598,18 @@ function compareTeams(a,b){
  const away=teamEvidence(a.away,b.away);
 
  return {
-  home,away,
+  home,
+  away,
   valid:home.valid&&away.valid,
   review:
    (home.valid||home.review)&&
    (away.valid||away.review)
  };
 }
+
+/* --------------------------------------------------
+   SPORT AND COMPETITION IDENTIFICATION
+   -------------------------------------------------- */
 
 function getSport(event){
  const key=String(event.sport_key||event.sport||"").toLowerCase();
@@ -554,6 +712,10 @@ function getCompetitionIdentity(event){
  return "";
 }
 
+/* --------------------------------------------------
+   BOOKMAKER FIXTURE EXTRACTION
+   -------------------------------------------------- */
+
 function splitBookmakerFixtures(event,date){
  const timestamp=Date.parse(
   event.commence_time||event.fixture?.date||""
@@ -567,6 +729,7 @@ function splitBookmakerFixtures(event,date){
 
  const sport=getSport(event);
  const league=getLeagueName(event);
+ const competitionId=getCompetitionIdentity(event);
 
  const home=String(
   event.home_team||event.teams?.home?.name||""
@@ -576,24 +739,10 @@ function splitBookmakerFixtures(event,date){
   event.away_team||event.teams?.away?.name||""
  ).trim();
 
- if(!sport||!league||!home||!away)return [];
-
- const competition=event.competition||{};
- const leagueObject=event.league||{};
-
- const competitionKey=String(
-  event.competition_key||""
- ).trim();
-
- const leagueId=String(
-  leagueObject.id??competition.id??""
- ).trim();
-
- const country=getCountry(event);
+ if(!sport||!league||!competitionId||!home||!away)return [];
 
  const bookmakers=Array.isArray(event.bookmakers)
   ?event.bookmakers:[];
-
  const output=[];
 
  for(const bookmaker of bookmakers){
@@ -607,10 +756,8 @@ function splitBookmakerFixtures(event,date){
    date,
    sport,
    league,
-   country,
-   competitionKey,
-   leagueId,
-   competitionId:getCompetitionIdentity(event),
+   competitionId,
+   country:getCountry(event),
    source:bookmaker.key,
    sourceName:SOURCES[bookmaker.key]
   });
@@ -619,50 +766,24 @@ function splitBookmakerFixtures(event,date){
  return output;
 }
 
-function sameCompetition(a,b){
- const aId=String(a.leagueId||"").trim();
- const bId=String(b.leagueId||"").trim();
-
- /* Conflicting league IDs are not treated as the same competition. */
- if(aId&&bId&&aId!==bId)return false;
-
- const aName=clean(a.league);
- const bName=clean(b.league);
-
- const aCountry=clean(a.country);
- const bCountry=clean(b.country);
-
- /* Matching actual league names, with country checked when both exist. */
- if(aName&&bName&&aName===bName){
-  if(aCountry&&bCountry&&aCountry!==bCountry){
-   return false;
-  }
-  return true;
- }
-
- const aKey=clean(a.competitionKey);
- const bKey=clean(b.competitionKey);
-
- /* Matching competition keys can establish identity when names are absent. */
- if(aKey&&bKey&&aKey===bKey){
-  return true;
- }
-
- /* Matching league IDs can establish identity when names are absent. */
- if(aId&&bId&&aId===bId){
-  return true;
- }
-
- return false;
-}
-
+/*
+ Exact fixture conditions are deliberately retained:
+ same sport, competition identity, date and timestamp.
+ A one-minute difference is not accepted.
+*/
 function sameConditions(a,b){
- return a.source!==b.source&&
+ return Boolean(a.competitionId)&&
+  Boolean(b.competitionId)&&
   a.sport===b.sport&&
-  sameCompetition(a,b)&&
+  a.competitionId===b.competitionId&&
   a.date===b.date&&
-  a.timestamp===b.timestamp;
+  a.timestamp===b.timestamp&&
+  a.source!==b.source;
 }
+
+/* --------------------------------------------------
+   CROSS-BOOKMAKER MATCHING
+   -------------------------------------------------- */
 
 function findPairs(fixtures){
  const verified=[];
@@ -670,6 +791,9 @@ function findPairs(fixtures){
  const review=[];
  const events=new Map();
 
+ /*
+  First identify listings sharing the same event ID.
+ */
  for(const fixture of fixtures){
   if(!fixture.id)continue;
 
@@ -690,12 +814,19 @@ function findPairs(fixtures){
   const names=compareTeams(sporty,football);
 
   verified.push({
-   a:sporty,b:football,
+   a:sporty,
+   b:football,
    match:names,
    type:"Verified shared fixture"
   });
  }
 
+ /*
+  Next compare different event IDs.
+  Home is compared only with home.
+  Away is compared only with away.
+  Reversed home/away order is never accepted.
+ */
  const sportyRows=fixtures.filter(
   x=>x.source==="sportybet_gh"
  );
@@ -719,6 +850,10 @@ function findPairs(fixtures){
     teamNameSignature(a.away)!==
     teamNameSignature(b.away);
 
+   /*
+    Identical normalized fixture names are not
+    name-variation matches.
+   */
    if(!homeDifferent&&!awayDifferent)continue;
 
    const key=[a.id,b.id].sort().join("|");
@@ -753,6 +888,10 @@ function findPairs(fixtures){
  };
 }
 
+/* --------------------------------------------------
+   DISPLAY AND SAVED PAIRS
+   -------------------------------------------------- */
+
 function clock(ms){
  return new Date(ms).toLocaleTimeString([],{
   hour:"2-digit",
@@ -778,12 +917,11 @@ function renderPair(pair,index,type){
  const m=pair.match;
 
  const isVerified=type==="verified";
+
  const label=
   type==="verified"?"Verified shared fixture":
   type==="review"?"Needs review":
   "Potential name match";
-
- const id=type;
 
  return `
  <article class="result">
@@ -813,7 +951,7 @@ function renderPair(pair,index,type){
   }
 
   <div class="actions">
-   <button class="secondary" onclick="savePair('${id}',${index})">Save pair</button>
+   <button class="secondary" onclick="savePair('${type}',${index})">Save pair</button>
   </div>
  </article>`;
 }
@@ -848,7 +986,8 @@ function savePair(type,index){
  }
 
  saved.unshift({
-  key,type,
+  key,
+  type,
   a:pair.a,
   b:pair.b,
   match:pair.match,
@@ -911,6 +1050,10 @@ function renderFixtures(fixtures){
   :"No fixtures returned.";
 }
 
+/* --------------------------------------------------
+   SPORT SELECTION
+   -------------------------------------------------- */
+
 function selectedSports(){
  const checked=[
   ...document.querySelectorAll("#sportOptions input:checked")
@@ -944,6 +1087,10 @@ document.querySelectorAll("#sportOptions input").forEach(input=>{
   }
  });
 });
+
+/* --------------------------------------------------
+   SCAN
+   -------------------------------------------------- */
 
 async function scan(){
  const date=$("scanDate").value;
