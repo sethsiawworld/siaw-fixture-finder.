@@ -495,6 +495,9 @@ function compareTeams(a,b){
 
 function getSport(event){
  const key=String(event.sport_key||event.sport||"").toLowerCase();
+
+ if(key==="football"||key==="soccer")return "soccer";
+
  return SPORTS.find(s=>key===s||key.startsWith(s+"_"))||"";
 }
 
@@ -573,7 +576,12 @@ function getCompetitionIdentity(event){
 /* BOOKMAKER FIXTURE EXTRACTION */
 
 function splitBookmakerFixtures(event,date){
- const timestamp=Date.parse(event.commence_time||event.fixture?.date||"");
+ const timestamp=Date.parse(
+  event.commence_time||
+  event.kickoff||
+  event.fixture?.date||
+  ""
+ );
 
  if(!Number.isFinite(timestamp))return [];
 
@@ -581,24 +589,47 @@ function splitBookmakerFixtures(event,date){
  if(eventDate!==date)return [];
 
  const sport=getSport(event);
+ if(!sport)return [];
+
  const league=getLeagueName(event);
  const competitionId=getCompetitionIdentity(event);
 
- const home=String(event.home_team||event.teams?.home?.name||"").trim();
- const away=String(event.away_team||event.teams?.away?.name||"").trim();
+ const home=String(
+  event.home_team||
+  event.home||
+  event.teams?.home?.name||
+  ""
+ ).trim();
 
- if(!sport||!league||!competitionId||!home||!away)return [];
+ const away=String(
+  event.away_team||
+  event.away||
+  event.teams?.away?.name||
+  ""
+ ).trim();
 
- const bookmakers=Array.isArray(event.bookmakers)?event.bookmakers:[];
+ if(!home||!away)return [];
+
+ const bookmakers=Array.isArray(event.bookmakers)
+  ?event.bookmakers:[{
+    key:event.bookmaker_key||event.bookmaker||""
+   }];
+
  const output=[];
 
  for(const bookmaker of bookmakers){
   if(!SOURCES[bookmaker.key])continue;
 
   output.push({
-   id:String(event.id||""),
-   home,away,timestamp,date,sport,league,
-   competitionId,country:getCountry(event),
+   id:String(event.id||event.event_id||""),
+   home,
+   away,
+   timestamp,
+   date,
+   sport,
+   league:league||"Competition not supplied",
+   competitionId,
+   country:getCountry(event),
    source:bookmaker.key,
    sourceName:SOURCES[bookmaker.key]
   });
@@ -932,10 +963,6 @@ async function scan(){
     const response=await fetch(endpoint,{cache:"no-store"});
     const data=await response.json().catch(()=>({}));
 
-    /*
-      Historical archive results are collected separately.
-      They are never added to the bookmaker matching process.
-    */
     if(data.historical_success===true){
      databaseSuccessfulSports++;
 
@@ -963,9 +990,6 @@ async function scan(){
      });
     }
 
-    /*
-      Only the live bookmaker response enters allEvents.
-    */
     if(Array.isArray(data.response)){
      allEvents.push(...data.response);
     }
@@ -1009,10 +1033,6 @@ async function scan(){
   $("fixtureCount").textContent=currentFixtures.length;
   renderFixtures(currentFixtures);
 
-  /*
-    Render archive results independently.
-    No historical record is passed into findPairs().
-  */
   renderHistorical(currentHistorical);
 
   const sourceLabel=archiveSource||"Archive source not identified by the response";
