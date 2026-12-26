@@ -58,8 +58,12 @@ function archiveRecord(event, date, sport, bookmaker) {
   const home = firstValue(event.home, event.home_team);
   const away = firstValue(event.away, event.away_team);
 
-  if (!kickoff || !home || !away ||
-      !Number.isFinite(Date.parse(kickoff))) {
+  if (
+    !kickoff ||
+    !home ||
+    !away ||
+    !Number.isFinite(Date.parse(kickoff))
+  ) {
     return null;
   }
 
@@ -113,11 +117,30 @@ async function saveFixturesToArchive(
     .map(event => archiveRecord(event, date, sport, bookmaker))
     .filter(Boolean);
 
-  await Promise.all(records.map(record =>
-    store.setJSON(record.key, record.value)
-  ));
+  let newlySaved = 0;
 
-  return records.length;
+  for (const record of records) {
+    let existed = false;
+
+    try {
+      const previous = await store.get(record.key, {
+        type: "json",
+        consistency: "strong"
+      });
+
+      existed = previous !== null;
+    } catch (_) {
+      existed = false;
+    }
+
+    await store.setJSON(record.key, record.value);
+
+    if (!existed) {
+      newlySaved++;
+    }
+  }
+
+  return newlySaved;
 }
 
 async function readArchive(
@@ -132,16 +155,18 @@ async function readArchive(
 
   const allowedBookmakers = new Set(selectedBookmakers);
 
-  const records = await Promise.all(blobs.map(async blob => {
-    try {
-      return await store.get(blob.key, {
-        type: "json",
-        consistency: "strong"
-      });
-    } catch (_) {
-      return null;
-    }
-  }));
+  const records = await Promise.all(
+    blobs.map(async blob => {
+      try {
+        return await store.get(blob.key, {
+          type: "json",
+          consistency: "strong"
+        });
+      } catch (_) {
+        return null;
+      }
+    })
+  );
 
   return records
     .filter(record =>
@@ -159,7 +184,8 @@ async function searchBookmaker(
   apiKey,
   date,
   sport,
-  bookmaker
+  apiBookmaker,
+  frontendBookmaker
 ) {
   const response = await fetch(
     "https://api.managebetcodes.app/v1/events/search",
@@ -171,7 +197,7 @@ async function searchBookmaker(
         "Accept": "application/json"
       },
       body: JSON.stringify({
-        bookmaker,
+        bookmaker: apiBookmaker,
         sport,
         queries: [{
           state: "all",
@@ -202,7 +228,10 @@ async function searchBookmaker(
 
   const events = providerEvents
     .filter(event =>
-      event && event.home && event.away && event.kickoff
+      event &&
+      event.home &&
+      event.away &&
+      event.kickoff
     )
     .map(event => {
       const normalized = {
@@ -218,7 +247,14 @@ async function searchBookmaker(
         },
         competition_name: event.league || "",
         country: event.country || "",
-        bookmakers: [{ key: bookmaker }]
+
+        // IMPORTANT:
+        // Use the frontend bookmaker key here.
+        // Football.com must be footballcom_gh,
+        // not football.com_gh.
+        bookmakers: [{
+          key: frontendBookmaker
+        }]
       };
 
       if (event.league_id) {
@@ -228,7 +264,12 @@ async function searchBookmaker(
       return normalized;
     });
 
-  return { success: true, events };
+  return {
+    success: true,
+    events,
+    provider_count: providerEvents.length,
+    normalized_count: events.length
+  };
 }
 
 export default async (request) => {
@@ -312,7 +353,8 @@ export default async (request) => {
           apiKey,
           date,
           providerSport,
-          apiBookmaker
+          apiBookmaker,
+          frontendKey
         )
       }))
     );
@@ -322,7 +364,9 @@ export default async (request) => {
     const archiveSaveErrors = [];
 
     for (const result of bookmakerResults) {
-      if (!result.success || !result.events?.length) continue;
+      if (!result.success || !result.events?.length) {
+        continue;
+      }
 
       try {
         archivedNow += await saveFixturesToArchive(
@@ -341,7 +385,6 @@ export default async (request) => {
     }
 
     let historicalFixtures = [];
-
     let archiveReadSuccess = true;
     let archiveReadError = null;
 
@@ -383,6 +426,13 @@ export default async (request) => {
 
       response: bookmakerEvents,
       count: bookmakerEvents.length,
+
+      provider_counts: bookmakerResults.map(result => ({
+        bookmaker: result.bookmaker,
+        provider_count: result.provider_count || 0,
+        normalized_count: result.normalized_count || 0
+      })),
+
       errors,
 
       historical_fixtures: historicalFixtures,
