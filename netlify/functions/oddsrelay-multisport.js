@@ -12,7 +12,7 @@ const PAGE_DELAY_MS = 350;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
 
-const CACHE_KEY = "sportybet-ghana-catalogue-v1";
+const CACHE_KEY = "sportybet-ghana-catalogue-v2";
 const COOLDOWN_KEY = "sportybet-ghana-cooldown-v1";
 const STORE_NAME = "siaw-fixture-finder-cache";
 
@@ -28,14 +28,9 @@ const SPORT_NAMES = {
   tennis: "Tennis"
 };
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let cataloguePromise = null;
-
-function getCacheStore() {
-  return getStore(STORE_NAME);
-}
 
 function normalize(value) {
   return String(value || "")
@@ -76,11 +71,7 @@ function getEventSport(event) {
 
 function classifySport(event) {
   const info = getEventSport(event);
-
-  const raw = normalize(
-    `${info.name} ${info.category}`
-  );
-
+  const raw = normalize(`${info.name} ${info.category}`);
   const competition = normalize(info.competition);
 
   if (
@@ -273,16 +264,15 @@ async function fetchCatalogue() {
         : [];
 
       for (const event of tournamentEvents) {
-        events.push(event);
+        const fixture = normalizeEvent(event);
+
+        if (fixture) {
+          events.push(fixture);
+        }
       }
     }
 
-    if (data.moreEvents === false) {
-      paginationComplete = true;
-      break;
-    }
-
-    if (data.moreEvents !== true) {
+    if (data.moreEvents === false || data.moreEvents !== true) {
       paginationComplete = true;
       break;
     }
@@ -325,9 +315,7 @@ async function readCooldown(store) {
 
 async function saveCooldown(store, until) {
   try {
-    await store.setJSON(COOLDOWN_KEY, {
-      until
-    });
+    await store.setJSON(COOLDOWN_KEY, { until });
   } catch (error) {
     console.error(
       "Could not save SportyBet cooldown:",
@@ -361,11 +349,7 @@ async function saveCatalogue(store, catalogue) {
   return record;
 }
 
-function catalogueResult(
-  record,
-  cacheStatus,
-  warning = null
-) {
+function catalogueResult(record, cacheStatus, warning = null) {
   const ageMs = Math.max(
     0,
     Date.now() - Number(record.savedAt || 0)
@@ -380,12 +364,13 @@ function catalogueResult(
 }
 
 async function loadCatalogue() {
-  const store = getCacheStore();
+  const store = getStore(STORE_NAME);
 
   const saved = await readSavedCatalogue(store);
   const now = Date.now();
 
   const savedAt = Number(saved?.savedAt || 0);
+
   const hasSavedCatalogue =
     Array.isArray(saved?.events) &&
     saved.events.length > 0 &&
@@ -494,7 +479,7 @@ function sameCompetition(a, b) {
     return a.league_id === b.league_id;
   }
 
-  return (
+  return Boolean(
     a.league_normalized &&
     a.league_normalized === b.league_normalized
   );
@@ -504,93 +489,110 @@ function compareFixtures(fixtures) {
   const verified = [];
   const potential = [];
   const review = [];
+
+  // First group by sport, date and exact kickoff.
+  // Competition is checked separately to preserve the
+  // original fallback rule when one league ID is missing.
+  const groups = new Map();
+
+  for (const fixture of fixtures) {
+    const key = [
+      fixture.sport,
+      fixture.date,
+      fixture.kickoff
+    ].join("|");
+
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+
+    groups.get(key).push(fixture);
+  }
+
   const seen = new Set();
 
-  for (let i = 0; i < fixtures.length; i++) {
-    const first = fixtures[i];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
 
-    for (let j = i + 1; j < fixtures.length; j++) {
-      const second = fixtures[j];
+    for (let i = 0; i < group.length; i++) {
+      const first = group[i];
 
-      if (first.eventId === second.eventId) continue;
-      if (first.sport !== second.sport) continue;
-      if (first.date !== second.date) continue;
-      if (first.kickoff !== second.kickoff) continue;
-      if (!sameCompetition(first, second)) continue;
+      for (let j = i + 1; j < group.length; j++) {
+        const second = group[j];
 
-      const homeSimilarity = similarity(
-        first.home_normalized,
-        second.home_normalized
-      );
+        if (first.eventId === second.eventId) continue;
+        if (!sameCompetition(first, second)) continue;
 
-      const awaySimilarity = similarity(
-        first.away_normalized,
-        second.away_normalized
-      );
+        const homeSimilarity = similarity(
+          first.home_normalized,
+          second.home_normalized
+        );
 
-      if (
-        homeSimilarity < 0.70 ||
-        awaySimilarity < 0.70
-      ) {
-        continue;
-      }
+        const awaySimilarity = similarity(
+          first.away_normalized,
+          second.away_normalized
+        );
 
-      const key = [first.eventId, second.eventId]
-        .sort()
-        .join("|");
+        if (
+          homeSimilarity < 0.70 ||
+          awaySimilarity < 0.70
+        ) {
+          continue;
+        }
 
-      if (seen.has(key)) continue;
-      seen.add(key);
+        const key = [first.eventId, second.eventId]
+          .sort()
+          .join("|");
 
-      const exactNames =
-        first.home_normalized === second.home_normalized &&
-        first.away_normalized === second.away_normalized;
+        if (seen.has(key)) continue;
+        seen.add(key);
 
-      const confidence = Math.round(
-        ((homeSimilarity + awaySimilarity) / 2) * 100
-      );
+        const exactNames =
+          first.home_normalized === second.home_normalized &&
+          first.away_normalized === second.away_normalized;
 
-      const item = {
-        sport: first.sport,
-        date: first.date,
-        kickoff: first.kickoff,
-        first: {
-          bookmaker: "sportybet_gh",
-          home: first.home,
-          away: first.away,
-          league: first.league,
-          eventId: first.eventId
-        },
-        second: {
-          bookmaker: "sportybet_gh",
-          home: second.home,
-          away: second.away,
-          league: second.league,
-          eventId: second.eventId
-        },
-        homeSimilarity: `${Math.round(homeSimilarity * 100)}%`,
-        awaySimilarity: `${Math.round(awaySimilarity * 100)}%`,
-        confidence: `${confidence}%`,
-        reason: exactNames
-          ? "Same teams, competition, date and exact kickoff, but separate SportyBet event IDs. Check whether these are duplicate catalogue entries."
-          : "Similar home and away names, same competition, date and exact kickoff, with separate SportyBet event IDs. Manual confirmation is required."
-      };
+        const confidence = Math.round(
+          ((homeSimilarity + awaySimilarity) / 2) * 100
+        );
 
-      if (exactNames && confidence === 100) {
-        verified.push(item);
-      } else if (confidence >= 85) {
-        potential.push(item);
-      } else {
-        review.push(item);
+        const item = {
+          sport: first.sport,
+          date: first.date,
+          kickoff: first.kickoff,
+          first: {
+            bookmaker: "sportybet_gh",
+            home: first.home,
+            away: first.away,
+            league: first.league,
+            eventId: first.eventId
+          },
+          second: {
+            bookmaker: "sportybet_gh",
+            home: second.home,
+            away: second.away,
+            league: second.league,
+            eventId: second.eventId
+          },
+          homeSimilarity: `${Math.round(homeSimilarity * 100)}%`,
+          awaySimilarity: `${Math.round(awaySimilarity * 100)}%`,
+          confidence: `${confidence}%`,
+          reason: exactNames
+            ? "Same teams, competition, date and exact kickoff, but separate SportyBet event IDs. Check whether these are duplicate catalogue entries."
+            : "Similar home and away names, same competition, date and exact kickoff, with separate SportyBet event IDs. Manual confirmation is required."
+        };
+
+        if (exactNames && confidence === 100) {
+          verified.push(item);
+        } else if (confidence >= 85) {
+          potential.push(item);
+        } else {
+          review.push(item);
+        }
       }
     }
   }
 
-  return {
-    verified,
-    potential,
-    review
-  };
+  return { verified, potential, review };
 }
 
 function cleanFixture(fixture) {
@@ -616,6 +618,9 @@ function jsonResponse(statusCode, body) {
 }
 
 export const handler = async event => {
+  const startedAt = Date.now();
+  let stage = "request validation";
+
   if (event.httpMethod !== "POST") {
     return jsonResponse(405, {
       ok: false,
@@ -624,8 +629,9 @@ export const handler = async event => {
   }
 
   try {
-    const body = JSON.parse(event.body || "{}");
+    stage = "reading request";
 
+    const body = JSON.parse(event.body || "{}");
     const date = String(body.date || "");
 
     const requestedSports = Array.isArray(body.sports)
@@ -650,16 +656,16 @@ export const handler = async event => {
       });
     }
 
+    stage = "connecting Netlify Blobs";
     connectLambda(event);
 
+    stage = "loading SportyBet catalogue";
     const loaded = await loadCatalogue();
     const catalogue = loaded.catalogue;
 
-    const normalized = catalogue.events
-      .map(normalizeEvent)
-      .filter(Boolean);
+    stage = "filtering selected date and sports";
 
-    const dateEvents = normalized.filter(
+    const dateEvents = catalogue.events.filter(
       fixture => fixture.date === date
     );
 
@@ -679,12 +685,16 @@ export const handler = async event => {
       fixture => fixture.fixture_type === "virtual"
     ).length;
 
-    const fixtures = selectedReal.map(cleanFixture);
+    stage = "preparing fixture results";
 
-    const simulatedFixtures =
-      selectedSimulated.map(cleanFixture);
+    const fixtures = selectedReal.map(cleanFixture);
+    const simulatedFixtures = selectedSimulated.map(cleanFixture);
+
+    stage = "comparing fixtures";
 
     const comparisons = compareFixtures(selectedReal);
+
+    stage = "building response";
 
     return jsonResponse(200, {
       ok: true,
@@ -710,6 +720,7 @@ export const handler = async event => {
       cache_age_seconds: loaded.cacheAgeSeconds,
       catalogue_last_updated: catalogue.savedAtISO,
       cache_warning: loaded.warning,
+      processing_time_ms: Date.now() - startedAt,
       verified: comparisons.verified,
       potential: comparisons.potential,
       review: comparisons.review,
@@ -719,15 +730,19 @@ export const handler = async event => {
     });
 
   } catch (error) {
+    const message = error?.message || String(error);
+
     console.error(
       "SIAW FIXTURE FINDER scan error:",
-      error?.message || error
+      stage,
+      message
     );
 
     return jsonResponse(502, {
       ok: false,
-      error: error?.message ||
-        "The SportyBet Ghana catalogue request failed."
+      stage,
+      error: message,
+      processing_time_ms: Date.now() - startedAt
     });
   }
 };
