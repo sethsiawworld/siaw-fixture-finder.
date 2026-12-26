@@ -19,7 +19,7 @@ export const handler = async () => {
       "https://proxy.apihub.io/sportybet/v1/match/results"
     );
 
-    url.searchParams.set("sport_id", "sr:sport:1");
+    url.searchParams.set("sport_id", "sr:sport:2");
     url.searchParams.set("date", "2026-12-24");
     url.searchParams.set("page", String(page));
     url.searchParams.set("page_size", "100");
@@ -53,7 +53,7 @@ export const handler = async () => {
         statusCode: 200,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          test: "APIHub response structure check",
+          test: "APIHub basketball response structure check",
           firstPage: first
         }, null, 2)
       };
@@ -99,7 +99,8 @@ export const handler = async () => {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        test: "APIHub historical football coverage",
+        test: "APIHub historical basketball coverage",
+        sport: "Basketball",
         date: "2026-12-24",
         pagesRequested: pages.length,
         pageStatuses: pages.map(p => p.httpStatus),
