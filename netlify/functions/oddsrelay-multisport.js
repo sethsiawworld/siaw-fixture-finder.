@@ -19,9 +19,12 @@ const SPORTS = {
   tennis: "tennis"
 };
 
-const LIMIT = 50;
+const CATALOGUE_LIMIT = 200;
+const EVENT_LIMIT = 50;
 const CONCURRENCY = 2;
 const MAX_RETRIES = 1;
+const MAX_CATALOGUE_PAGES = 20;
+const MAX_EVENT_PAGES = 100;
 
 function reply(statusCode, data) {
   return {
@@ -124,7 +127,15 @@ async function requestJson(path, apiKey, options = {}) {
       data?.error ??
       `Provider HTTP ${response.status}`;
 
-    throw new Error(String(message));
+    const error = new Error(String(message));
+    error.status = response.status;
+    error.code =
+      data?.error?.code ??
+      data?.code ??
+      data?.error_code ??
+      null;
+
+    throw error;
   }
 
   throw new Error("Provider request failed after retry.");
@@ -271,19 +282,19 @@ function leagueKey(value) {
     .trim();
 }
 
-// Catalogue retrieval is allowed to fail without stopping
-// the actual bookmaker event search.
+// Retrieve every available league-catalogue page.
 async function getLeagueCatalogue(bookmaker, sport, apiKey) {
   const all = [];
   let offset = 0;
   let snapshot = null;
   let warning = null;
+  let metadata = {};
 
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < MAX_CATALOGUE_PAGES; page++) {
     const params = new URLSearchParams({
       bookmaker,
       sport,
-      limit: "200",
+      limit: String(CATALOGUE_LIMIT),
       offset: String(offset)
     });
 
@@ -311,6 +322,13 @@ async function getLeagueCatalogue(bookmaker, sport, apiKey) {
       break;
     }
 
+    metadata = {
+      source: data.source ?? null,
+      coverage: data.coverage ?? null,
+      window_days: data.window_days ?? null,
+      index_age_seconds: data.index_age_seconds ?? null
+    };
+
     all.push(...data.leagues);
 
     if (!data.has_more || data.next_offset == null) {
@@ -318,9 +336,14 @@ async function getLeagueCatalogue(bookmaker, sport, apiKey) {
     }
 
     snapshot = data.snapshot ?? snapshot;
-    offset = data.next_offset;
+    offset = Number(data.next_offset);
 
-    if (page === 9 && data.has_more) {
+    if (!Number.isFinite(offset)) {
+      warning = "Invalid league catalogue pagination offset.";
+      break;
+    }
+
+    if (page === MAX_CATALOGUE_PAGES - 1 && data.has_more) {
       warning =
         `League catalogue pagination limit reached for ${bookmaker}/${sport}.`;
     }
@@ -328,7 +351,8 @@ async function getLeagueCatalogue(bookmaker, sport, apiKey) {
 
   return {
     leagues: all,
-    warning
+    warning,
+    metadata
   };
 }
 
@@ -426,7 +450,13 @@ function eventKickoff(event) {
     : date.toISOString();
 }
 
-function normalizeEvent(event, bookmaker, sport, catalogue) {
+function normalizeEvent(
+  event,
+  bookmaker,
+  sport,
+  catalogue,
+  leagueHint = null
+) {
   const home = String(
     event.home ?? event.home_team ?? ""
   ).trim();
@@ -441,10 +471,22 @@ function normalizeEvent(event, bookmaker, sport, catalogue) {
     event.league ??
     event.league_name ??
     event.competition ??
+    leagueHint?.name ??
     ""
   ).trim();
 
-  const resolved = resolveLeague(league, catalogue);
+  let resolved = resolveLeague(league, catalogue);
+
+  // The league_id used for this search is stronger evidence
+  // than a potentially ambiguous competition display name.
+  if (leagueHint?.league_id) {
+    resolved = {
+      country: clean(leagueHint.country),
+      leagueId: leagueHint.league_id,
+      certainty: "exact",
+      reason: "Fixture returned by an exact provider league_id search"
+    };
+  }
 
   return {
     id: String(event.event_id ?? event.id ?? ""),
@@ -465,89 +507,194 @@ function normalizeEvent(event, bookmaker, sport, catalogue) {
   };
 }
 
-async function searchOne(bookmakerKey, sportKey, date, apiKey) {
-  const bookmaker = BOOKMAKERS[bookmakerKey];
-  const sport = SPORTS[sportKey];
+function leagueCoversDate(league, date) {
+  const first = league.first_kickoff
+    ? String(league.first_kickoff).slice(0, 10)
+    : null;
 
-  const catalogueResult = await getLeagueCatalogue(
-    bookmaker,
-    sport,
-    apiKey
+  const last = league.last_kickoff
+    ? String(league.last_kickoff).slice(0, 10)
+    : null;
+
+  if (first && date < first) return false;
+  if (last && date > last) return false;
+
+  return true;
+}
+
+function extractQueryResult(payload) {
+  if (
+    Array.isArray(payload.results) &&
+    payload.results.length
+  ) {
+    return payload.results[0];
+  }
+
+  return payload;
+}
+
+function extractEvents(result) {
+  if (Array.isArray(result.events)) {
+    return result.events;
+  }
+
+  if (Array.isArray(result.fixtures)) {
+    return result.fixtures;
+  }
+
+  return [];
+}
+
+function isExpiredPage(error) {
+  return (
+    error?.status === 409 ||
+    error?.code === "page_expired" ||
+    /page_expired/i.test(error?.message || "")
   );
+}
 
-  const catalogue = catalogueResult.leagues;
+// Automatically retrieve every page for one exact league.
+async function searchOneLeague(
+  bookmaker,
+  sport,
+  date,
+  apiKey,
+  league,
+  catalogue
+) {
+  const allEvents = [];
+  const warnings = [];
 
-  const request = {
-    bookmaker,
-    sport,
-    queries: [{
-      state: "all",
+  let offset = 0;
+  let snapshot = null;
+  let pageCount = 0;
+  let restartCount = 0;
+
+  while (pageCount < MAX_EVENT_PAGES) {
+    const query = {
+      league: league.league_id,
       from: date,
       to: date,
-      limit: LIMIT
-    }],
-    include_markets: false,
-    include_unbookable: false,
-    detail: "compact"
-  };
+      limit: EVENT_LIMIT,
+      offset
+    };
 
-  // Event search is independent of catalogue success.
-  const payload = await requestJson(
-    "/events/search",
-    apiKey,
-    {
-      method: "POST",
-      body: request
+    if (snapshot) {
+      query.snapshot = snapshot;
     }
-  );
 
-  const events = [];
+    let payload;
 
-  const groups = Array.isArray(payload.results)
-    ? payload.results
-    : [];
-
-  if (groups.length) {
-    for (const result of groups) {
-      const resultEvents = Array.isArray(result.events)
-        ? result.events
-        : [];
-
-      for (const event of resultEvents) {
-        const normalized = normalizeEvent(
-          event,
-          bookmakerKey,
-          sportKey,
-          catalogue
-        );
-
-        if (normalized.home && normalized.away) {
-          events.push(normalized);
+    try {
+      payload = await requestJson(
+        "/events/search",
+        apiKey,
+        {
+          method: "POST",
+          body: {
+            bookmaker,
+            sport,
+            queries: [query],
+            include_markets: false,
+            include_unbookable: false,
+            detail: "compact"
+          }
         }
+      );
+    } catch (error) {
+      // If the provider index changes between pages,
+      // restart this league once from the first page.
+      if (isExpiredPage(error) && restartCount < 1) {
+        restartCount++;
+        offset = 0;
+        snapshot = null;
+        pageCount = 0;
+        allEvents.length = 0;
+        continue;
       }
+
+      warnings.push(
+        `${league.name}: ${error.message}`
+      );
+
+      break;
     }
-  } else if (Array.isArray(payload.events)) {
-    for (const event of payload.events) {
+
+    const result = extractQueryResult(payload);
+    const pageEvents = extractEvents(result);
+
+    for (const event of pageEvents) {
       const normalized = normalizeEvent(
         event,
-        bookmakerKey,
-        sportKey,
-        catalogue
+        bookmaker,
+        sport,
+        catalogue,
+        league
       );
 
       if (normalized.home && normalized.away) {
-        events.push(normalized);
+        allEvents.push(normalized);
       }
     }
+
+    pageCount++;
+
+    const hasMore =
+      result.has_more ??
+      payload.has_more ??
+      false;
+
+    if (!hasMore) {
+      break;
+    }
+
+    const nextOffset =
+      result.next_offset ??
+      payload.next_offset;
+
+    const nextSnapshot =
+      result.snapshot ??
+      payload.snapshot;
+
+    if (
+      nextOffset === null ||
+      nextOffset === undefined ||
+      !nextSnapshot
+    ) {
+      warnings.push(
+        `${league.name}: more fixtures were reported, but the provider did not return the required next_offset and snapshot. Pagination stopped to avoid an incomplete or unsafe request.`
+      );
+
+      break;
+    }
+
+    const numericOffset = Number(nextOffset);
+
+    if (
+      !Number.isFinite(numericOffset) ||
+      numericOffset <= offset
+    ) {
+      warnings.push(
+        `${league.name}: invalid pagination offset returned by provider.`
+      );
+
+      break;
+    }
+
+    offset = numericOffset;
+    snapshot = nextSnapshot;
+  }
+
+  if (pageCount >= MAX_EVENT_PAGES) {
+    warnings.push(
+      `${league.name}: maximum page safety limit reached.`
+    );
   }
 
   return {
-    bookmaker: bookmakerKey,
-    sport: sportKey,
-    count: events.length,
-    catalogue_count: catalogue.length,
-    catalogue_warning: catalogueResult.warning,
-    events
+    events: allEvents,
+    pages: pageCount,
+    warnings
   };
 }
 
@@ -579,6 +726,83 @@ async function runTasks(tasks, concurrency) {
   );
 
   return results;
+}
+
+// Search every catalogue league whose indexed kickoff range
+// includes the requested date.
+async function searchOne(bookmakerKey, sportKey, date, apiKey) {
+  const bookmaker = BOOKMAKERS[bookmakerKey];
+  const sport = SPORTS[sportKey];
+
+  const catalogueResult = await getLeagueCatalogue(
+    bookmaker,
+    sport,
+    apiKey
+  );
+
+  const catalogue = catalogueResult.leagues;
+
+  const usableLeagues = catalogue.filter(league =>
+    league.league_id &&
+    leagueCoversDate(league, date)
+  );
+
+  const skippedLeagues =
+    catalogue.length - usableLeagues.length;
+
+  const tasks = usableLeagues.map(league => () =>
+    searchOneLeague(
+      bookmaker,
+      sport,
+      date,
+      apiKey,
+      league,
+      catalogue
+    )
+  );
+
+  const leagueResults = await runTasks(
+    tasks,
+    CONCURRENCY
+  );
+
+  const events = [];
+  const warnings = [];
+
+  if (catalogueResult.warning) {
+    warnings.push(catalogueResult.warning);
+  }
+
+  for (const result of leagueResults) {
+    if (!result) continue;
+
+    if (result.error) {
+      warnings.push(result.error);
+      continue;
+    }
+
+    events.push(...result.events);
+    warnings.push(...result.warnings);
+  }
+
+  const pageCount = leagueResults.reduce(
+    (sum, result) => sum + (result?.pages || 0),
+    0
+  );
+
+  return {
+    bookmaker: bookmakerKey,
+    sport: sportKey,
+    count: events.length,
+    catalogue_count: catalogue.length,
+    leagues_searched: usableLeagues.length,
+    leagues_skipped_by_date: skippedLeagues,
+    pages_retrieved: pageCount,
+    catalogue_metadata: catalogueResult.metadata,
+    catalogue_warning: catalogueResult.warning,
+    warnings,
+    events
+  };
 }
 
 function competitionComparison(a, b) {
@@ -876,6 +1100,9 @@ export const handler = async function(event) {
   const warnings = [];
   const providerCounts = {};
   const catalogueCounts = {};
+  const leagueSearchCounts = {};
+  const pageCounts = {};
+  const coverageDetails = {};
 
   for (const result of results) {
     if (!result) continue;
@@ -887,17 +1114,20 @@ export const handler = async function(event) {
 
     fixtures.push(...result.events);
 
-    providerCounts[
-      `${result.bookmaker}:${result.sport}`
-    ] = result.count;
+    const key = `${result.bookmaker}:${result.sport}`;
 
-    catalogueCounts[
-      `${result.bookmaker}:${result.sport}`
-    ] = result.catalogue_count;
+    providerCounts[key] = result.count;
+    catalogueCounts[key] = result.catalogue_count;
+    leagueSearchCounts[key] = result.leagues_searched;
+    pageCounts[key] = result.pages_retrieved;
 
-    if (result.catalogue_warning) {
-      warnings.push(result.catalogue_warning);
-    }
+    coverageDetails[key] = {
+      ...result.catalogue_metadata,
+      leagues_searched: result.leagues_searched,
+      leagues_skipped_by_date: result.leagues_skipped_by_date
+    };
+
+    warnings.push(...result.warnings);
   }
 
   const unique = new Map();
@@ -927,11 +1157,9 @@ export const handler = async function(event) {
     ? compareFixtures(allFixtures)
     : { verified: [], potential: [], review: [] };
 
-  // Keep catalogue warnings visible to the existing HTML
-  // without counting them as failed event searches.
   const visibleErrors = [
     ...errors,
-    ...warnings.map(message => `Catalogue warning: ${message}`)
+    ...warnings.map(message => `Provider warning: ${message}`)
   ];
 
   return reply(200, {
@@ -960,6 +1188,9 @@ export const handler = async function(event) {
 
     provider_counts: providerCounts,
     catalogue_counts: catalogueCounts,
+    league_search_counts: leagueSearchCounts,
+    pages_retrieved: pageCounts,
+    coverage_details: coverageDetails,
 
     verified_count: comparison.verified.length,
     potential_count: comparison.potential.length,
