@@ -1,4 +1,6 @@
 
+import { getStore } from "@netlify/blobs";
+
 const SPORTYBET_URL =
   "https://www.sportybet.com/api/gh/factsCenter/wapConfigurableEventsByOrder";
 
@@ -6,6 +8,13 @@ const PRODUCT_ID = 3;
 const PAGE_SIZE = 200;
 const MAX_PAGES = 20;
 const PAGE_DELAY_MS = 350;
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
+
+const CACHE_KEY = "sportybet-ghana-catalogue-v1";
+const COOLDOWN_KEY = "sportybet-ghana-cooldown-v1";
+const STORE_NAME = "siaw-fixture-finder-cache";
 
 const SPORT_NAMES = {
   football: "Football",
@@ -21,6 +30,12 @@ const SPORT_NAMES = {
 
 const sleep = ms =>
   new Promise(resolve => setTimeout(resolve, ms));
+
+let cataloguePromise = null;
+
+function getCacheStore() {
+  return getStore(STORE_NAME);
+}
 
 function normalize(value) {
   return String(value || "")
@@ -68,7 +83,6 @@ function classifySport(event) {
 
   const competition = normalize(info.competition);
 
-  // Keep virtual and electronic sports separate.
   if (
     /\b(efootball|e soccer|esoccer|v football|virtual football|ebasketball|e basketball|etennis|e tennis|esport|esports)\b/.test(raw)
   ) {
@@ -95,9 +109,13 @@ function classifySport(event) {
   } else if (/\b(rugby)\b/.test(raw)) {
     const rugbyText = `${raw} ${competition}`;
 
-    if (/\b(rugby league|super league|nrl|rugby league world cup)\b/.test(rugbyText)) {
+    if (
+      /\b(rugby league|super league|nrl|rugby league world cup)\b/.test(rugbyText)
+    ) {
       sport = "rugby_league";
-    } else if (/\b(rugby union|six nations|premiership rugby|rugby championship|urc|united rugby championship)\b/.test(rugbyText)) {
+    } else if (
+      /\b(rugby union|six nations|premiership rugby|rugby championship|urc|united rugby championship)\b/.test(rugbyText)
+    ) {
       sport = "rugby_union";
     }
   } else if (/\b(tennis)\b/.test(raw)) {
@@ -123,14 +141,12 @@ function getDate(timestamp) {
     return null;
   }
 
-  // Ghana uses UTC+0.
   return date.toISOString().slice(0, 10);
 }
 
 function normalizeEvent(event) {
   const info = getEventSport(event);
   const classification = classifySport(event);
-
   const kickoff = Number(event?.estimateStartTime);
 
   if (
@@ -160,13 +176,17 @@ function normalizeEvent(event) {
     league: info.competition || info.category || "Competition unavailable",
     country: info.country || "",
     league_id: info.leagueId,
-    league_certainty: info.leagueId ? "SportyBet catalogue ID" : "Catalogue name only",
+    league_certainty: info.leagueId
+      ? "SportyBet catalogue ID"
+      : "Catalogue name only",
     kickoff,
     date,
     match_status: event.matchStatus ?? null,
     home_normalized: normalize(event.homeTeamName),
     away_normalized: normalize(event.awayTeamName),
-    league_normalized: normalize(info.competition || info.category)
+    league_normalized: normalize(
+      info.competition || info.category
+    )
   };
 }
 
@@ -215,9 +235,11 @@ async function fetchPage(pageNum) {
       "SportyBet did not accept the request.";
 
     if (String(code) === "19411") {
-      throw new Error(
-        "SportyBet temporarily rate-limited the catalogue request. Please wait before scanning again. Repeated refreshes can extend the restriction."
+      const error = new Error(
+        "SportyBet temporarily rate-limited the catalogue request."
       );
+      error.rateLimited = true;
+      throw error;
     }
 
     throw new Error(
@@ -277,6 +299,159 @@ async function fetchCatalogue() {
     pagesLoaded,
     paginationComplete
   };
+}
+
+async function readSavedCatalogue(store) {
+  try {
+    return await store.get(CACHE_KEY, {
+      type: "json"
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function readCooldown(store) {
+  try {
+    const value = await store.get(COOLDOWN_KEY, {
+      type: "json"
+    });
+
+    return Number(value?.until || 0);
+  } catch {
+    return 0;
+  }
+}
+
+async function saveCooldown(store, until) {
+  try {
+    await store.setJSON(COOLDOWN_KEY, {
+      until
+    });
+  } catch (error) {
+    console.error(
+      "Could not save SportyBet cooldown:",
+      error?.message
+    );
+  }
+}
+
+async function clearCooldown(store) {
+  try {
+    await store.delete(COOLDOWN_KEY);
+  } catch (error) {
+    console.error(
+      "Could not clear SportyBet cooldown:",
+      error?.message
+    );
+  }
+}
+
+async function saveCatalogue(store, catalogue) {
+  const savedAt = Date.now();
+
+  const record = {
+    ...catalogue,
+    savedAt,
+    savedAtISO: new Date(savedAt).toISOString()
+  };
+
+  await store.setJSON(CACHE_KEY, record);
+
+  return record;
+}
+
+function catalogueResult(
+  record,
+  cacheStatus,
+  warning = null
+) {
+  const ageMs = Math.max(
+    0,
+    Date.now() - Number(record.savedAt || 0)
+  );
+
+  return {
+    catalogue: record,
+    cacheStatus,
+    cacheAgeSeconds: Math.floor(ageMs / 1000),
+    warning
+  };
+}
+
+async function loadCatalogue() {
+  const store = getCacheStore();
+
+  const saved = await readSavedCatalogue(store);
+  const now = Date.now();
+
+  const savedAt = Number(saved?.savedAt || 0);
+  const hasSavedCatalogue =
+    Array.isArray(saved?.events) &&
+    saved.events.length > 0 &&
+    saved.paginationComplete === true &&
+    savedAt > 0;
+
+  if (
+    hasSavedCatalogue &&
+    now - savedAt < CACHE_TTL_MS
+  ) {
+    return catalogueResult(saved, "cached");
+  }
+
+  const cooldownUntil = await readCooldown(store);
+
+  if (cooldownUntil > now) {
+    if (hasSavedCatalogue) {
+      return catalogueResult(
+        saved,
+        "stale_fallback",
+        "SportyBet refresh is temporarily paused. Previously saved catalogue data is being used."
+      );
+    }
+
+    throw new Error(
+      "SportyBet requests are temporarily paused after a rate-limit response. Please wait before trying again."
+    );
+  }
+
+  if (cataloguePromise) {
+    return await cataloguePromise;
+  }
+
+  cataloguePromise = (async () => {
+    try {
+      const fresh = await fetchCatalogue();
+      const record = await saveCatalogue(store, fresh);
+
+      await clearCooldown(store);
+
+      return catalogueResult(record, "refreshed");
+    } catch (error) {
+      if (error?.rateLimited) {
+        await saveCooldown(
+          store,
+          Date.now() + RATE_LIMIT_COOLDOWN_MS
+        );
+      }
+
+      if (hasSavedCatalogue) {
+        return catalogueResult(
+          saved,
+          "stale_fallback",
+          error?.rateLimited
+            ? "SportyBet temporarily rate-limited the refresh. Previously saved catalogue data is being used."
+            : `Catalogue refresh failed. Previously saved catalogue data is being used. ${error?.message || ""}`
+        );
+      }
+
+      throw error;
+    } finally {
+      cataloguePromise = null;
+    }
+  })();
+
+  return await cataloguePromise;
 }
 
 function similarity(a, b) {
@@ -343,7 +518,6 @@ function compareFixtures(fixtures) {
       if (first.kickoff !== second.kickoff) continue;
       if (!sameCompetition(first, second)) continue;
 
-      // Home and away positions must remain in the same order.
       const homeSimilarity = similarity(
         first.home_normalized,
         second.home_normalized
@@ -354,7 +528,10 @@ function compareFixtures(fixtures) {
         second.away_normalized
       );
 
-      if (homeSimilarity < 0.70 || awaySimilarity < 0.70) {
+      if (
+        homeSimilarity < 0.70 ||
+        awaySimilarity < 0.70
+      ) {
         continue;
       }
 
@@ -409,7 +586,11 @@ function compareFixtures(fixtures) {
     }
   }
 
-  return { verified, potential, review };
+  return {
+    verified,
+    potential,
+    review
+  };
 }
 
 function cleanFixture(fixture) {
@@ -446,6 +627,7 @@ export const handler = async event => {
     const body = JSON.parse(event.body || "{}");
 
     const date = String(body.date || "");
+
     const requestedSports = Array.isArray(body.sports)
       ? body.sports
       : Object.keys(SPORT_NAMES);
@@ -468,7 +650,8 @@ export const handler = async event => {
       });
     }
 
-    const catalogue = await fetchCatalogue();
+    const loaded = await loadCatalogue();
+    const catalogue = loaded.catalogue;
 
     const normalized = catalogue.events
       .map(normalizeEvent)
@@ -495,7 +678,9 @@ export const handler = async event => {
     ).length;
 
     const fixtures = selectedReal.map(cleanFixture);
-    const simulatedFixtures = selectedSimulated.map(cleanFixture);
+
+    const simulatedFixtures =
+      selectedSimulated.map(cleanFixture);
 
     const comparisons = compareFixtures(selectedReal);
 
@@ -519,15 +704,24 @@ export const handler = async event => {
       catalogue_events_received: catalogue.events.length,
       simulated_fixture_count: simulatedFixtures.length,
       virtual_events_excluded: virtualCount,
+      cache_status: loaded.cacheStatus,
+      cache_age_seconds: loaded.cacheAgeSeconds,
+      catalogue_last_updated: catalogue.savedAtISO,
+      cache_warning: loaded.warning,
       verified: comparisons.verified,
       potential: comparisons.potential,
       review: comparisons.review,
       fixtures,
       simulated_fixtures: simulatedFixtures,
-      errors: []
+      errors: loaded.warning ? [loaded.warning] : []
     });
 
   } catch (error) {
+    console.error(
+      "SIAW FIXTURE FINDER scan error:",
+      error?.message || error
+    );
+
     return jsonResponse(502, {
       ok: false,
       error: error?.message ||
