@@ -778,7 +778,7 @@ function compareFixtures(fixtures) {
   return { verified, potential, review };
 }
 
-exports.handler = async function(event) {
+export const handler = async function(event) {
   if (event.httpMethod === "OPTIONS") {
     return reply(200, { ok: true });
   }
