@@ -1,5 +1,5 @@
 
-import { getStore } from "@netlify/blobs";
+import { connectLambda, getStore } from "@netlify/blobs";
 
 const SPORTYBET_URL =
   "https://www.sportybet.com/api/gh/factsCenter/wapConfigurableEventsByOrder";
@@ -649,6 +649,8 @@ export const handler = async event => {
         error: "Select at least one supported sport."
       });
     }
+
+    connectLambda(event);
 
     const loaded = await loadCatalogue();
     const catalogue = loaded.catalogue;
