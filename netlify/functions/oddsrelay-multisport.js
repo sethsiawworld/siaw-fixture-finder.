@@ -21,6 +21,7 @@ const SPORTS = {
 
 const LIMIT = 50;
 const CONCURRENCY = 2;
+const MAX_RETRIES = 1;
 
 function reply(statusCode, data) {
   return {
@@ -36,9 +37,106 @@ function reply(statusCode, data) {
   };
 }
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function retryDelay(response, attempt) {
+  const retryAfter = response?.headers?.get("Retry-After");
+
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(15000, Math.max(1000, seconds * 1000));
+    }
+
+    const dateDelay = Date.parse(retryAfter) - Date.now();
+
+    if (Number.isFinite(dateDelay) && dateDelay > 0) {
+      return Math.min(15000, Math.max(1000, dateDelay));
+    }
+  }
+
+  return attempt === 0 ? 1200 : 2500;
+}
+
+async function requestJson(path, apiKey, options = {}) {
+  const method = options.method || "GET";
+
+  const headers = {
+    "X-API-Key": apiKey,
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+    ...(options.headers || {})
+  };
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    let response;
+
+    try {
+      response = await fetch(`${BASE_URL}${path}`, {
+        method,
+        headers,
+        ...(options.body !== undefined
+          ? { body: JSON.stringify(options.body) }
+          : {})
+      });
+    } catch (error) {
+      if (attempt < MAX_RETRIES) {
+        await sleep(1000);
+        continue;
+      }
+
+      throw new Error(
+        `Provider network request failed: ${
+          error?.message || "Connection error"
+        }`
+      );
+    }
+
+    const raw = await response.text();
+
+    let data;
+
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      throw new Error("The provider returned invalid JSON.");
+    }
+
+    if (response.ok) {
+      return data;
+    }
+
+    const retryable =
+      response.status === 429 ||
+      [500, 502, 503, 504].includes(response.status);
+
+    if (retryable && attempt < MAX_RETRIES) {
+      await sleep(retryDelay(response, attempt));
+      continue;
+    }
+
+    const message =
+      data?.error?.message ??
+      data?.message ??
+      data?.error ??
+      `Provider HTTP ${response.status}`;
+
+    throw new Error(String(message));
+  }
+
+  throw new Error("Provider request failed after retry.");
+}
+
 function validDate(value) {
-  if (typeof value !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
 
   const date = new Date(`${value}T00:00:00Z`);
 
@@ -95,6 +193,7 @@ function tokenSimilarity(a, b) {
   if (!A.size || !B.size) return 0;
 
   let common = 0;
+
   for (const token of A) {
     if (B.has(token)) common++;
   }
@@ -148,12 +247,14 @@ function teamScore(first, second, league) {
   if (a.women && b.men) return 0;
   if (a.men && b.women) return 0;
 
-  // A missing team-level gender marker may be accepted
-  // only when the competition itself identifies the gender.
-  if (a.women !== b.women &&
-      a.men !== b.men &&
-      !gender.women &&
-      !gender.men) return 0;
+  if (
+    a.women !== b.women &&
+    a.men !== b.men &&
+    !gender.women &&
+    !gender.men
+  ) {
+    return 0;
+  }
 
   if (a.normalized === b.normalized) return 1;
 
@@ -170,70 +271,13 @@ function leagueKey(value) {
     .trim();
 }
 
-async function apiRequest(path, apiKey, retry = true) {
-  const response = await fetch(`${BASE_URL}${path}`, {
-    method: path.includes("/events/search") ? "POST" : "GET",
-    headers: {
-      "X-API-Key": apiKey,
-      "Accept": "application/json",
-      "Content-Type": "application/json"
-    },
-    ...(path.includes("/events/search")
-      ? {
-          body: JSON.stringify({
-            bookmaker: apiRequest.bookmaker,
-            sport: apiRequest.sport,
-            queries: apiRequest.queries,
-            include_markets: false,
-            include_unbookable: false,
-            detail: "compact"
-          })
-        }
-      : {})
-  });
-
-  const raw = await response.text();
-
-  let data;
-  try {
-    data = raw ? JSON.parse(raw) : {};
-  } catch {
-    throw new Error("The provider returned invalid JSON.");
-  }
-
-  if (response.status === 429 && retry) {
-    const wait = Math.max(
-      1000,
-      Math.min(
-        60000,
-        Number(response.headers.get("Retry-After") || 10) * 1000
-      )
-    );
-
-    await new Promise(resolve => setTimeout(resolve, wait));
-
-    return apiRequest(path, apiKey, false);
-  }
-
-  if (!response.ok) {
-    const message =
-      data?.error?.message ??
-      data?.message ??
-      data?.error ??
-      `Provider HTTP ${response.status}`;
-
-    throw new Error(message);
-  }
-
-  return data;
-}
-
-// Retrieve the provider's league catalogue, including countries.
-// Pagination follows the snapshot supplied by the first response.
+// Catalogue retrieval is allowed to fail without stopping
+// the actual bookmaker event search.
 async function getLeagueCatalogue(bookmaker, sport, apiKey) {
   const all = [];
   let offset = 0;
   let snapshot = null;
+  let warning = null;
 
   for (let page = 0; page < 10; page++) {
     const params = new URLSearchParams({
@@ -243,26 +287,49 @@ async function getLeagueCatalogue(bookmaker, sport, apiKey) {
       offset: String(offset)
     });
 
-    if (snapshot) params.set("snapshot", snapshot);
+    if (snapshot) {
+      params.set("snapshot", snapshot);
+    }
 
-    const data = await apiRequest(
-      `/leagues?${params.toString()}`,
-      apiKey
-    );
+    let data;
 
-    const leagues = Array.isArray(data.leagues)
-      ? data.leagues
-      : [];
+    try {
+      data = await requestJson(
+        `/leagues?${params.toString()}`,
+        apiKey
+      );
+    } catch (error) {
+      warning =
+        `League catalogue unavailable for ${bookmaker}/${sport}: ` +
+        error.message;
+      break;
+    }
 
-    all.push(...leagues);
+    if (!Array.isArray(data.leagues)) {
+      warning =
+        `League catalogue returned an unexpected format for ${bookmaker}/${sport}.`;
+      break;
+    }
 
-    if (!data.has_more || data.next_offset == null) break;
+    all.push(...data.leagues);
+
+    if (!data.has_more || data.next_offset == null) {
+      break;
+    }
 
     snapshot = data.snapshot ?? snapshot;
     offset = data.next_offset;
+
+    if (page === 9 && data.has_more) {
+      warning =
+        `League catalogue pagination limit reached for ${bookmaker}/${sport}.`;
+    }
   }
 
-  return all;
+  return {
+    leagues: all,
+    warning
+  };
 }
 
 function resolveLeague(eventLeague, catalogue) {
@@ -292,7 +359,9 @@ function resolveLeague(eventLeague, catalogue) {
 
   if (exact.length > 1) {
     const countries = [
-      ...new Set(exact.map(item => clean(item.country)).filter(Boolean))
+      ...new Set(
+        exact.map(item => clean(item.country)).filter(Boolean)
+      )
     ];
 
     if (countries.length === 1 && countries[0]) {
@@ -312,8 +381,6 @@ function resolveLeague(eventLeague, catalogue) {
     };
   }
 
-  // Similar names are candidates for review, never verified
-  // as an exact catalogue identity.
   const near = catalogue
     .map(item => ({
       item,
@@ -360,10 +427,23 @@ function eventKickoff(event) {
 }
 
 function normalizeEvent(event, bookmaker, sport, catalogue) {
-  const home = String(event.home ?? "").trim();
-  const away = String(event.away ?? "").trim();
+  const home = String(
+    event.home ?? event.home_team ?? ""
+  ).trim();
+
+  const away = String(
+    event.away ?? event.away_team ?? ""
+  ).trim();
+
   const kickoff = eventKickoff(event);
-  const league = String(event.league ?? "").trim();
+
+  const league = String(
+    event.league ??
+    event.league_name ??
+    event.competition ??
+    ""
+  ).trim();
+
   const resolved = resolveLeague(league, catalogue);
 
   return {
@@ -389,13 +469,13 @@ async function searchOne(bookmakerKey, sportKey, date, apiKey) {
   const bookmaker = BOOKMAKERS[bookmakerKey];
   const sport = SPORTS[sportKey];
 
-  // Catalogue first, so each returned event can be assigned
-  // a country and stable league identity when possible.
-  const catalogue = await getLeagueCatalogue(
+  const catalogueResult = await getLeagueCatalogue(
     bookmaker,
     sport,
     apiKey
   );
+
+  const catalogue = catalogueResult.leagues;
 
   const request = {
     bookmaker,
@@ -411,38 +491,43 @@ async function searchOne(bookmakerKey, sportKey, date, apiKey) {
     detail: "compact"
   };
 
-  const searchData = await fetch(`${BASE_URL}/events/search`, {
-    method: "POST",
-    headers: {
-      "X-API-Key": apiKey,
-      "Accept": "application/json",
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(request)
-  });
-
-  const raw = await searchData.text();
-
-  let payload;
-  try {
-    payload = raw ? JSON.parse(raw) : {};
-  } catch {
-    throw new Error(`${bookmakerKey}/${sportKey}: invalid JSON`);
-  }
-
-  if (!searchData.ok) {
-    throw new Error(
-      `${bookmakerKey}/${sportKey}: ` +
-      (payload?.error?.message ??
-       payload?.message ??
-       `HTTP ${searchData.status}`)
-    );
-  }
+  // Event search is independent of catalogue success.
+  const payload = await requestJson(
+    "/events/search",
+    apiKey,
+    {
+      method: "POST",
+      body: request
+    }
+  );
 
   const events = [];
 
-  for (const result of payload.results ?? []) {
-    for (const event of result.events ?? []) {
+  const groups = Array.isArray(payload.results)
+    ? payload.results
+    : [];
+
+  if (groups.length) {
+    for (const result of groups) {
+      const resultEvents = Array.isArray(result.events)
+        ? result.events
+        : [];
+
+      for (const event of resultEvents) {
+        const normalized = normalizeEvent(
+          event,
+          bookmakerKey,
+          sportKey,
+          catalogue
+        );
+
+        if (normalized.home && normalized.away) {
+          events.push(normalized);
+        }
+      }
+    }
+  } else if (Array.isArray(payload.events)) {
+    for (const event of payload.events) {
       const normalized = normalizeEvent(
         event,
         bookmakerKey,
@@ -461,6 +546,7 @@ async function searchOne(bookmakerKey, sportKey, date, apiKey) {
     sport: sportKey,
     count: events.length,
     catalogue_count: catalogue.length,
+    catalogue_warning: catalogueResult.warning,
     events
   };
 }
@@ -472,6 +558,7 @@ async function runTasks(tasks, concurrency) {
   async function worker() {
     while (true) {
       const index = next++;
+
       if (index >= tasks.length) return;
 
       try {
@@ -589,9 +676,11 @@ function comparePair(a, b) {
     competitionReason: competition.reason
   };
 
-  if (reverse > direct &&
-      reverseHome >= 0.68 &&
-      reverseAway >= 0.68) {
+  if (
+    reverse > direct &&
+    reverseHome >= 0.68 &&
+    reverseAway >= 0.68
+  ) {
     return {
       ...result,
       status: "review",
@@ -607,6 +696,7 @@ function comparePair(a, b) {
         reason: competition.reason
       };
     }
+
     return null;
   }
 
@@ -663,11 +753,16 @@ function compareFixtures(fixtures) {
       if (a.sport !== b.sport) continue;
 
       const match = comparePair(a, b);
+
       if (!match) continue;
 
-      if (match.status === "verified") verified.push(match);
-      else if (match.status === "potential") potential.push(match);
-      else review.push(match);
+      if (match.status === "verified") {
+        verified.push(match);
+      } else if (match.status === "potential") {
+        potential.push(match);
+      } else {
+        review.push(match);
+      }
     }
   }
 
@@ -778,6 +873,7 @@ exports.handler = async function(event) {
 
   const fixtures = [];
   const errors = [];
+  const warnings = [];
   const providerCounts = {};
   const catalogueCounts = {};
 
@@ -798,6 +894,10 @@ exports.handler = async function(event) {
     catalogueCounts[
       `${result.bookmaker}:${result.sport}`
     ] = result.catalogue_count;
+
+    if (result.catalogue_warning) {
+      warnings.push(result.catalogue_warning);
+    }
   }
 
   const unique = new Map();
@@ -812,7 +912,9 @@ exports.handler = async function(event) {
       clean(item.away)
     ].join("|");
 
-    if (!unique.has(key)) unique.set(key, item);
+    if (!unique.has(key)) {
+      unique.set(key, item);
+    }
   }
 
   const allFixtures = [...unique.values()];
@@ -824,6 +926,13 @@ exports.handler = async function(event) {
   const comparison = bothSelected
     ? compareFixtures(allFixtures)
     : { verified: [], potential: [], review: [] };
+
+  // Keep catalogue warnings visible to the existing HTML
+  // without counting them as failed event searches.
+  const visibleErrors = [
+    ...errors,
+    ...warnings.map(message => `Catalogue warning: ${message}`)
+  ];
 
   return reply(200, {
     ok: true,
@@ -861,6 +970,7 @@ exports.handler = async function(event) {
     potential: comparison.potential,
     review: comparison.review,
 
-    errors
+    errors: visibleErrors,
+    warnings
   });
 };
