@@ -1,3 +1,4 @@
+
 export default async (request) => {
   const headers = {
     "Content-Type": "application/json",
@@ -12,36 +13,20 @@ export default async (request) => {
   try {
     const url = new URL(request.url);
 
-    const bookmaker = url.searchParams.get("bookmaker") || "sportybet_gh";
-    const sport = url.searchParams.get("sport") || "football";
-    const state = url.searchParams.get("state") || "upcoming";
+    const bookmaker =
+      url.searchParams.get("bookmaker") || "sportybet_gh";
+
+    const state =
+      url.searchParams.get("state") || "upcoming";
 
     const allowedBookmakers = [
       "sportybet_gh",
       "football.com_gh"
     ];
 
-    const allowedSports = [
-      "football",
-      "basketball",
-      "american_football",
-      "baseball",
-      "cricket",
-      "ice_hockey",
-      "rugby_league",
-      "rugby_union",
-      "tennis"
-    ];
-
     if (!allowedBookmakers.includes(bookmaker)) {
       return new Response(JSON.stringify({
         error: "Unsupported bookmaker."
-      }), { status: 400, headers });
-    }
-
-    if (!allowedSports.includes(sport)) {
-      return new Response(JSON.stringify({
-        error: "Unsupported sport."
       }), { status: 400, headers });
     }
 
@@ -55,7 +40,7 @@ export default async (request) => {
 
     if (!apiKey) {
       return new Response(JSON.stringify({
-        error: "MBC_API_KEY is not configured."
+        error: "MBC_API_KEY is not configured in Netlify."
       }), { status: 500, headers });
     }
 
@@ -64,8 +49,8 @@ export default async (request) => {
     );
 
     apiUrl.searchParams.set("bookmaker", bookmaker);
-    apiUrl.searchParams.set("sport", sport);
     apiUrl.searchParams.set("state", state);
+    apiUrl.searchParams.set("limit", "50");
 
     const response = await fetch(apiUrl, {
       headers: {
@@ -76,11 +61,11 @@ export default async (request) => {
     const data = await response.json();
 
     return new Response(JSON.stringify({
-      bookmaker,
-      sport,
-      state,
+      success: response.ok,
+      bookmaker_requested: bookmaker,
+      state_requested: state,
       provider_status: response.status,
-      data
+      result: data
     }), {
       status: response.status,
       headers
@@ -88,6 +73,7 @@ export default async (request) => {
 
   } catch (error) {
     return new Response(JSON.stringify({
+      success: false,
       error: "Unable to retrieve fixtures.",
       details: error.message
     }), {
