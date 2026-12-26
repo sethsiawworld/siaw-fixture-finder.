@@ -1,17 +1,14 @@
 
-import { getStore } from "@netlify/blobs";
+const BASE_URL = "https://api.managebetcodes.app/v1";
 
-const HEADERS = {
-  "Content-Type": "application/json",
-  "Cache-Control": "no-store",
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type"
+const BOOKMAKERS = {
+  sportybet_gh: "sportybet_gh",
+  footballcom_gh: "football.com_gh"
 };
 
 const SPORTS = {
-  soccer: "football",
   football: "football",
+  soccer: "football",
   basketball: "basketball",
   american_football: "american_football",
   baseball: "baseball",
@@ -22,487 +19,848 @@ const SPORTS = {
   tennis: "tennis"
 };
 
-const BOOKMAKERS = {
-  sportybet_gh: "sportybet_gh",
-  footballcom_gh: "football.com_gh"
-};
+const LIMIT = 50;
+const CONCURRENCY = 2;
 
-const ARCHIVE_STORE_NAME = "siaw-fixture-finder-archive";
-
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: HEADERS
-  });
+function reply(statusCode, data) {
+  return {
+    statusCode,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "POST, OPTIONS"
+    },
+    body: JSON.stringify(data)
+  };
 }
 
 function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
-    return false;
-  }
+  if (typeof value !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
 
-  const parsed = new Date(`${value}T00:00:00Z`);
+  const date = new Date(`${value}T00:00:00Z`);
 
-  return Number.isFinite(parsed.getTime()) &&
-    parsed.toISOString().slice(0, 10) === value;
+  return !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value;
 }
 
-function firstValue(...values) {
-  return values.find(value =>
-    value !== undefined &&
-    value !== null &&
-    String(value).trim() !== ""
-  ) || "";
+function clean(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\s+/g, " ");
 }
 
-function archiveRecord(event, date, sport, bookmaker) {
-  const kickoff = firstValue(event.kickoff, event.commence_time);
-  const home = firstValue(event.home, event.home_team);
-  const away = firstValue(event.away, event.away_team);
+function similarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
 
-  if (
-    !kickoff ||
-    !home ||
-    !away ||
-    !Number.isFinite(Date.parse(kickoff))
-  ) {
-    return null;
+  const previous = Array.from(
+    { length: b.length + 1 },
+    (_, i) => i
+  );
+
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+
+      current[j] = Math.min(
+        current[j - 1] + 1,
+        previous[j] + 1,
+        previous[j - 1] + cost
+      );
+    }
+
+    for (let j = 0; j <= b.length; j++) {
+      previous[j] = current[j];
+    }
   }
 
-  const eventId = String(firstValue(event.event_id, event.id));
+  return 1 - previous[b.length] /
+    Math.max(a.length, b.length);
+}
 
-  const stableIdentity = eventId || [
-    kickoff,
-    home,
-    away,
-    firstValue(event.league, event.competition_name)
-  ].join("|");
+function tokenSimilarity(a, b) {
+  const A = new Set(a.split(" ").filter(Boolean));
+  const B = new Set(b.split(" ").filter(Boolean));
 
-  const competition = firstValue(
-    event.league,
-    event.competition_name,
-    event.competition?.name
-  );
+  if (!A.size || !B.size) return 0;
 
-  const country = firstValue(
-    event.country,
-    event.competition?.country
-  );
+  let common = 0;
+  for (const token of A) {
+    if (B.has(token)) common++;
+  }
+
+  const overlap = common / Math.max(A.size, B.size);
+  const containment = common / Math.min(A.size, B.size);
+
+  return Math.max(overlap, containment * 0.90);
+}
+
+function teamInfo(value) {
+  const original = clean(value);
+
+  const women =
+    /\b(women|woman|ladies|female|w)\b/.test(original);
+
+  const men =
+    /\b(men|man|male)\b/.test(original);
+
+  const youth =
+    /\b(u ?1[0-9]|u ?2[0-3]|under ?1[0-9]|under ?2[0-3]|youth|junior|academy|reserves?|ii|iii|iv)\b/.test(original);
+
+  const normalized = original
+    .replace(/\b(women|woman|ladies|female|men|man|male|w)\b/g, " ")
+    .replace(/\b(fc|cf|afc|sc|club|football club)\b/g, " ")
+    .replace(/\b(u ?1[0-9]|u ?2[0-3]|under ?1[0-9]|under ?2[0-3]|youth|junior|academy|reserves?|ii|iii|iv)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { normalized, women, men, youth };
+}
+
+function genderInfo(league) {
+  const value = clean(league);
 
   return {
-    key: `fixtures/${date}/${sport}/${bookmaker}/${encodeURIComponent(stableIdentity)}`,
-    value: {
-      id: eventId || stableIdentity,
-      event_id: eventId || stableIdentity,
-      sport_key: sport,
-      commence_time: new Date(Date.parse(kickoff)).toISOString(),
-      home_team: String(home),
-      away_team: String(away),
-      competition_name: String(competition),
-      country: String(country),
-      bookmaker_key: bookmaker,
-      archive_date: date,
-      source: "siaw_fixture_finder_archive",
-      source_name: "SIAW Fixture Finder historical archive"
-    }
+    women: /\b(women|woman|ladies|female)\b/.test(value),
+    men: /\b(men|male)\b/.test(value)
   };
 }
 
-async function saveFixturesToArchive(
-  store,
-  date,
-  sport,
-  bookmaker,
-  events
-) {
-  const records = events
-    .map(event => archiveRecord(event, date, sport, bookmaker))
-    .filter(Boolean);
+function teamScore(first, second, league) {
+  const a = teamInfo(first);
+  const b = teamInfo(second);
+  const gender = genderInfo(league);
 
-  let newlySaved = 0;
+  if (!a.normalized || !b.normalized) return 0;
 
-  for (const record of records) {
-    let existed = false;
+  if (a.youth !== b.youth) return 0;
 
-    try {
-      const previous = await store.get(record.key, {
-        type: "json",
-        consistency: "strong"
-      });
+  if (a.women && b.men) return 0;
+  if (a.men && b.women) return 0;
 
-      existed = previous !== null;
-    } catch (_) {
-      existed = false;
-    }
+  // A missing team-level gender marker may be accepted
+  // only when the competition itself identifies the gender.
+  if (a.women !== b.women &&
+      a.men !== b.men &&
+      !gender.women &&
+      !gender.men) return 0;
 
-    await store.setJSON(record.key, record.value);
+  if (a.normalized === b.normalized) return 1;
 
-    if (!existed) {
-      newlySaved++;
-    }
+  return Math.max(
+    similarity(a.normalized, b.normalized),
+    tokenSimilarity(a.normalized, b.normalized)
+  );
+}
+
+function leagueKey(value) {
+  return clean(value)
+    .replace(/\b(league|division|championship|cup)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function apiRequest(path, apiKey, retry = true) {
+  const response = await fetch(`${BASE_URL}${path}`, {
+    method: path.includes("/events/search") ? "POST" : "GET",
+    headers: {
+      "X-API-Key": apiKey,
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    ...(path.includes("/events/search")
+      ? {
+          body: JSON.stringify({
+            bookmaker: apiRequest.bookmaker,
+            sport: apiRequest.sport,
+            queries: apiRequest.queries,
+            include_markets: false,
+            include_unbookable: false,
+            detail: "compact"
+          })
+        }
+      : {})
+  });
+
+  const raw = await response.text();
+
+  let data;
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    throw new Error("The provider returned invalid JSON.");
   }
 
-  return newlySaved;
-}
-
-async function readArchive(
-  store,
-  date,
-  sport,
-  selectedBookmakers
-) {
-  const prefix = `fixtures/${date}/${sport}/`;
-
-  const { blobs = [] } = await store.list({ prefix });
-
-  const allowedBookmakers = new Set(selectedBookmakers);
-
-  const records = await Promise.all(
-    blobs.map(async blob => {
-      try {
-        return await store.get(blob.key, {
-          type: "json",
-          consistency: "strong"
-        });
-      } catch (_) {
-        return null;
-      }
-    })
-  );
-
-  return records
-    .filter(record =>
-      record &&
-      record.archive_date === date &&
-      record.sport_key === sport &&
-      allowedBookmakers.has(record.bookmaker_key)
-    )
-    .sort((a, b) =>
-      Date.parse(a.commence_time) - Date.parse(b.commence_time)
+  if (response.status === 429 && retry) {
+    const wait = Math.max(
+      1000,
+      Math.min(
+        60000,
+        Number(response.headers.get("Retry-After") || 10) * 1000
+      )
     );
-}
 
-async function searchBookmaker(
-  apiKey,
-  date,
-  providerSport,
-  apiBookmaker,
-  frontendBookmaker,
-  frontendSport
-) {
-  const response = await fetch(
-    "https://api.managebetcodes.app/v1/events/search",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-API-Key": apiKey,
-        "Accept": "application/json"
-      },
-      body: JSON.stringify({
-        bookmaker: apiBookmaker,
-        sport: providerSport,
-        queries: [{
-          state: "all",
-          from: date,
-          to: date,
-          limit: 200
-        }]
-      })
-    }
-  );
+    await new Promise(resolve => setTimeout(resolve, wait));
 
-  const data = await response.json().catch(() => ({}));
+    return apiRequest(path, apiKey, false);
+  }
 
   if (!response.ok) {
+    const message =
+      data?.error?.message ??
+      data?.message ??
+      data?.error ??
+      `Provider HTTP ${response.status}`;
+
+    throw new Error(message);
+  }
+
+  return data;
+}
+
+// Retrieve the provider's league catalogue, including countries.
+// Pagination follows the snapshot supplied by the first response.
+async function getLeagueCatalogue(bookmaker, sport, apiKey) {
+  const all = [];
+  let offset = 0;
+  let snapshot = null;
+
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({
+      bookmaker,
+      sport,
+      limit: "200",
+      offset: String(offset)
+    });
+
+    if (snapshot) params.set("snapshot", snapshot);
+
+    const data = await apiRequest(
+      `/leagues?${params.toString()}`,
+      apiKey
+    );
+
+    const leagues = Array.isArray(data.leagues)
+      ? data.leagues
+      : [];
+
+    all.push(...leagues);
+
+    if (!data.has_more || data.next_offset == null) break;
+
+    snapshot = data.snapshot ?? snapshot;
+    offset = data.next_offset;
+  }
+
+  return all;
+}
+
+function resolveLeague(eventLeague, catalogue) {
+  const target = leagueKey(eventLeague);
+
+  if (!target) {
     return {
-      success: false,
-      events: [],
-      status: response.status,
-      error: data
+      country: null,
+      leagueId: null,
+      certainty: "missing",
+      reason: "Event competition name is missing"
     };
   }
 
-  const providerEvents = Array.isArray(data.results)
-    ? data.results.flatMap(result =>
-        Array.isArray(result.events) ? result.events : []
-      )
-    : [];
+  const exact = catalogue.filter(item =>
+    leagueKey(item.name ?? item.league_name ?? "") === target
+  );
 
-  const events = providerEvents
-    .filter(event =>
-      event &&
-      event.home &&
-      event.away &&
-      event.kickoff
-    )
-    .map(event => {
-      const normalized = {
-        id: String(event.event_id || ""),
-        event_id: String(event.event_id || ""),
-        sport_key: frontendSport,
-        commence_time: event.kickoff,
-        home_team: event.home,
-        away_team: event.away,
-        competition: {
-          name: event.league || "",
-          country: event.country || ""
-        },
-        competition_name: event.league || "",
-        country: event.country || "",
-        bookmakers: [{
-          key: frontendBookmaker
-        }]
+  if (exact.length === 1) {
+    return {
+      country: clean(exact[0].country),
+      leagueId: exact[0].league_id ?? null,
+      certainty: "exact",
+      reason: "Unique exact competition found in provider league catalogue"
+    };
+  }
+
+  if (exact.length > 1) {
+    const countries = [
+      ...new Set(exact.map(item => clean(item.country)).filter(Boolean))
+    ];
+
+    if (countries.length === 1 && countries[0]) {
+      return {
+        country: countries[0],
+        leagueId: null,
+        certainty: "country-only",
+        reason: "Several catalogue entries share the name and country"
       };
+    }
 
-      if (event.league_id) {
-        normalized.competition_key = String(event.league_id);
-      }
+    return {
+      country: null,
+      leagueId: null,
+      certainty: "ambiguous",
+      reason: "Competition name exists in multiple countries"
+    };
+  }
 
-      return normalized;
-    });
+  // Similar names are candidates for review, never verified
+  // as an exact catalogue identity.
+  const near = catalogue
+    .map(item => ({
+      item,
+      score: similarity(
+        target,
+        leagueKey(item.name ?? item.league_name ?? "")
+      )
+    }))
+    .filter(x => x.score >= 0.90)
+    .sort((a, b) => b.score - a.score);
+
+  if (near.length === 1) {
+    return {
+      country: clean(near[0].item.country),
+      leagueId: near[0].item.league_id ?? null,
+      certainty: "approximate",
+      reason: "Competition name is similar but not an exact catalogue match"
+    };
+  }
 
   return {
-    success: true,
-    events,
-    provider_count: providerEvents.length,
-    normalized_count: events.length
+    country: null,
+    leagueId: null,
+    certainty: "unknown",
+    reason: "Competition could not be resolved in the league catalogue"
   };
 }
 
-export default async (request) => {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: HEADERS
-    });
-  }
+function eventKickoff(event) {
+  const value =
+    event.kickoff ??
+    event.start_time ??
+    event.startTime ??
+    event.date ??
+    null;
 
-  if (request.method !== "GET") {
-    return json({
-      success: false,
-      error: "Only GET requests are supported."
-    }, 405);
-  }
+  if (!value) return null;
 
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? null
+    : date.toISOString();
+}
+
+function normalizeEvent(event, bookmaker, sport, catalogue) {
+  const home = String(event.home ?? "").trim();
+  const away = String(event.away ?? "").trim();
+  const kickoff = eventKickoff(event);
+  const league = String(event.league ?? "").trim();
+  const resolved = resolveLeague(league, catalogue);
+
+  return {
+    id: String(event.event_id ?? event.id ?? ""),
+    bookmaker,
+    sport,
+    home,
+    away,
+    league,
+    country: resolved.country || null,
+    league_id: resolved.leagueId,
+    league_certainty: resolved.certainty,
+    league_reason: resolved.reason,
+    kickoff,
+    date: kickoff ? kickoff.slice(0, 10) : null,
+    confidence: event.confidence ?? null,
+    bookable: event.bookable ?? null,
+    live: event.live ?? false
+  };
+}
+
+async function searchOne(bookmakerKey, sportKey, date, apiKey) {
+  const bookmaker = BOOKMAKERS[bookmakerKey];
+  const sport = SPORTS[sportKey];
+
+  // Catalogue first, so each returned event can be assigned
+  // a country and stable league identity when possible.
+  const catalogue = await getLeagueCatalogue(
+    bookmaker,
+    sport,
+    apiKey
+  );
+
+  const request = {
+    bookmaker,
+    sport,
+    queries: [{
+      state: "all",
+      from: date,
+      to: date,
+      limit: LIMIT
+    }],
+    include_markets: false,
+    include_unbookable: false,
+    detail: "compact"
+  };
+
+  const searchData = await fetch(`${BASE_URL}/events/search`, {
+    method: "POST",
+    headers: {
+      "X-API-Key": apiKey,
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(request)
+  });
+
+  const raw = await searchData.text();
+
+  let payload;
   try {
-    const url = new URL(request.url);
+    payload = raw ? JSON.parse(raw) : {};
+  } catch {
+    throw new Error(`${bookmakerKey}/${sportKey}: invalid JSON`);
+  }
 
-    const date = url.searchParams.get("date");
-    const bookmakerChoice =
-      url.searchParams.get("bookmaker") || "both";
-
-    // New frontend sends a comma-separated list:
-    // sports=soccer,basketball,tennis
-    // The old single-sport parameter remains supported.
-    const sportsInput =
-      url.searchParams.get("sports") ||
-      url.searchParams.get("sport") ||
-      "soccer";
-
-    if (!validDate(date)) {
-      return json({
-        success: false,
-        error: "A valid calendar date is required."
-      }, 400);
-    }
-
-    const requestedSports = [
-      ...new Set(
-        sportsInput.split(",")
-          .map(value => value.trim().toLowerCase())
-          .filter(Boolean)
-          .map(value => value === "football" ? "soccer" : value)
-      )
-    ];
-
-    if (
-      !requestedSports.length ||
-      requestedSports.some(sport => !SPORTS[sport])
-    ) {
-      return json({
-        success: false,
-        error: "One or more selected sports are unsupported.",
-        requested_sports: requestedSports
-      }, 400);
-    }
-
-    let selectedBookmakers;
-
-    if (bookmakerChoice === "both") {
-      selectedBookmakers = [
-        ["sportybet_gh", BOOKMAKERS.sportybet_gh],
-        ["footballcom_gh", BOOKMAKERS.footballcom_gh]
-      ];
-    } else if (BOOKMAKERS[bookmakerChoice]) {
-      selectedBookmakers = [
-        [bookmakerChoice, BOOKMAKERS[bookmakerChoice]]
-      ];
-    } else {
-      return json({
-        success: false,
-        error: "Unsupported bookmaker selection."
-      }, 400);
-    }
-
-    const apiKey = Netlify.env.get("MBC_API_KEY");
-
-    if (!apiKey) {
-      return json({
-        success: false,
-        error: "MBC_API_KEY is not configured in Netlify."
-      }, 500);
-    }
-
-    const archiveStore = getStore({
-      name: ARCHIVE_STORE_NAME,
-      consistency: "strong"
-    });
-
-    // Search every selected sport and bookmaker combination.
-    const searchJobs = [];
-
-    for (const frontendSport of requestedSports) {
-      const providerSport = SPORTS[frontendSport];
-
-      for (const [frontendKey, apiBookmaker] of selectedBookmakers) {
-        searchJobs.push({
-          frontendSport,
-          providerSport,
-          frontendKey,
-          apiBookmaker
-        });
-      }
-    }
-
-    const bookmakerResults = await Promise.all(
-      searchJobs.map(async job => {
-        const result = await searchBookmaker(
-          apiKey,
-          date,
-          job.providerSport,
-          job.apiBookmaker,
-          job.frontendKey,
-          job.frontendSport
-        );
-
-        return {
-          sport: job.frontendSport,
-          provider_sport: job.providerSport,
-          bookmaker: job.frontendKey,
-          ...result
-        };
-      })
+  if (!searchData.ok) {
+    throw new Error(
+      `${bookmakerKey}/${sportKey}: ` +
+      (payload?.error?.message ??
+       payload?.message ??
+       `HTTP ${searchData.status}`)
     );
+  }
 
-    let archivedNow = 0;
-    const archiveSaveErrors = [];
+  const events = [];
 
-    for (const result of bookmakerResults) {
-      if (!result.success || !result.events?.length) {
-        continue;
-      }
-
-      try {
-        archivedNow += await saveFixturesToArchive(
-          archiveStore,
-          date,
-          result.provider_sport,
-          result.bookmaker,
-          result.events
-        );
-      } catch (error) {
-        archiveSaveErrors.push({
-          sport: result.sport,
-          bookmaker: result.bookmaker,
-          error: error.message
-        });
-      }
-    }
-
-    let historicalFixtures = [];
-    let archiveReadSuccess = true;
-    let archiveReadError = null;
-
-    try {
-      const archiveGroups = await Promise.all(
-        requestedSports.map(async frontendSport => {
-          const providerSport = SPORTS[frontendSport];
-
-          return readArchive(
-            archiveStore,
-            date,
-            providerSport,
-            selectedBookmakers.map(item => item[0])
-          );
-        })
+  for (const result of payload.results ?? []) {
+    for (const event of result.events ?? []) {
+      const normalized = normalizeEvent(
+        event,
+        bookmakerKey,
+        sportKey,
+        catalogue
       );
 
-      historicalFixtures = archiveGroups.flat();
-    } catch (error) {
-      archiveReadSuccess = false;
-      archiveReadError = error.message;
+      if (normalized.home && normalized.away) {
+        events.push(normalized);
+      }
+    }
+  }
+
+  return {
+    bookmaker: bookmakerKey,
+    sport: sportKey,
+    count: events.length,
+    catalogue_count: catalogue.length,
+    events
+  };
+}
+
+async function runTasks(tasks, concurrency) {
+  const results = new Array(tasks.length);
+  let next = 0;
+
+  async function worker() {
+    while (true) {
+      const index = next++;
+      if (index >= tasks.length) return;
+
+      try {
+        results[index] = await tasks[index]();
+      } catch (error) {
+        results[index] = {
+          error: error?.message ?? "Search failed"
+        };
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from(
+      { length: Math.min(concurrency, tasks.length) },
+      () => worker()
+    )
+  );
+
+  return results;
+}
+
+function competitionComparison(a, b) {
+  const nameA = leagueKey(a.league);
+  const nameB = leagueKey(b.league);
+
+  if (!nameA || !nameB) {
+    return {
+      match: false,
+      verified: false,
+      reason: "Competition information is missing"
+    };
+  }
+
+  const score = Math.max(
+    similarity(nameA, nameB),
+    tokenSimilarity(nameA, nameB)
+  );
+
+  if (score < 0.88) {
+    return {
+      match: false,
+      verified: false,
+      reason: "Competition names differ"
+    };
+  }
+
+  if (a.country && b.country && a.country !== b.country) {
+    return {
+      match: false,
+      verified: false,
+      reason: "Competition countries differ"
+    };
+  }
+
+  const countryConfirmed =
+    Boolean(a.country && b.country && a.country === b.country);
+
+  const exactNames = nameA === nameB;
+
+  const catalogueConfirmed =
+    a.league_certainty === "exact" &&
+    b.league_certainty === "exact";
+
+  return {
+    match: true,
+    verified: exactNames && countryConfirmed && catalogueConfirmed,
+    reason: countryConfirmed
+      ? "Competition name and country agree"
+      : "Competition country is not confirmed"
+  };
+}
+
+function comparePair(a, b) {
+  if (a.sport !== b.sport) return null;
+  if (!a.date || a.date !== b.date) return null;
+  if (!a.kickoff || a.kickoff !== b.kickoff) return null;
+  if (!a.id || !b.id || a.id === b.id) return null;
+
+  const competition = competitionComparison(a, b);
+
+  const homeScore = teamScore(a.home, b.home, a.league);
+  const awayScore = teamScore(a.away, b.away, a.league);
+
+  const reverseHome = teamScore(a.home, b.away, a.league);
+  const reverseAway = teamScore(a.away, b.home, a.league);
+
+  const direct = (homeScore + awayScore) / 2;
+  const reverse = (reverseHome + reverseAway) / 2;
+
+  const result = {
+    sport: a.sport,
+    date: a.date,
+    kickoff: a.kickoff,
+    first: {
+      bookmaker: a.bookmaker,
+      eventId: a.id,
+      home: a.home,
+      away: a.away,
+      league: a.league,
+      country: a.country
+    },
+    second: {
+      bookmaker: b.bookmaker,
+      eventId: b.id,
+      home: b.home,
+      away: b.away,
+      league: b.league,
+      country: b.country
+    },
+    homeSimilarity: Number(homeScore.toFixed(3)),
+    awaySimilarity: Number(awayScore.toFixed(3)),
+    reverseSimilarity: Number(reverse.toFixed(3)),
+    confidence: Number(direct.toFixed(3)),
+    competitionReason: competition.reason
+  };
+
+  if (reverse > direct &&
+      reverseHome >= 0.68 &&
+      reverseAway >= 0.68) {
+    return {
+      ...result,
+      status: "review",
+      reason: "Possible match, but home and away order is reversed"
+    };
+  }
+
+  if (!competition.match) {
+    if (homeScore >= 0.68 && awayScore >= 0.68) {
+      return {
+        ...result,
+        status: "review",
+        reason: competition.reason
+      };
+    }
+    return null;
+  }
+
+  if (homeScore >= 0.90 && awayScore >= 0.90) {
+    if (competition.verified) {
+      return {
+        ...result,
+        status: "verified",
+        reason: "Both teams, exact competition identity, country, date, kickoff and home-away order agree; event IDs are distinct"
+      };
     }
 
-    const bookmakerEvents = bookmakerResults.flatMap(
-      result => result.events || []
-    );
-
-    const errors = bookmakerResults
-      .filter(result => !result.success)
-      .map(result => ({
-        sport: result.sport,
-        bookmaker: result.bookmaker,
-        status: result.status,
-        error: result.error
-      }));
-
-    const successfulSearches = bookmakerResults.filter(
-      result => result.success
-    ).length;
-
-    return json({
-      success: successfulSearches > 0,
-
-      date,
-      sports_requested: requestedSports,
-      bookmaker_requested: bookmakerChoice,
-
-      searches_completed: successfulSearches,
-      searches_requested: bookmakerResults.length,
-
-      response: bookmakerEvents,
-      count: bookmakerEvents.length,
-
-      provider_counts: bookmakerResults.map(result => ({
-        sport: result.sport,
-        bookmaker: result.bookmaker,
-        success: result.success,
-        provider_count: result.provider_count || 0,
-        normalized_count: result.normalized_count || 0
-      })),
-
-      errors,
-
-      historical_fixtures: historicalFixtures,
-      historical_count: historicalFixtures.length,
-      historical_success: archiveReadSuccess,
-      historical_error: archiveReadError,
-
-      historical_source:
-        "SIAW Fixture Finder persistent archive",
-
-      historical_is_bookmaker_listing: false,
-
-      archive_saved_now: archivedNow,
-      archive_save_errors: archiveSaveErrors
-    });
-
-  } catch (error) {
-    return json({
-      success: false,
-      error: "Unable to retrieve fixtures.",
-      details: error.message
-    }, 500);
+    return {
+      ...result,
+      status: "potential",
+      reason: "Strong fixture match, but competition identity is not fully confirmed"
+    };
   }
+
+  if (homeScore >= 0.72 && awayScore >= 0.72) {
+    return {
+      ...result,
+      status: "potential",
+      reason: "Likely team-name variations; further confirmation is required"
+    };
+  }
+
+  if (homeScore >= 0.50 || awayScore >= 0.50) {
+    return {
+      ...result,
+      status: "review",
+      reason: "Partial team-name similarity; manual review required"
+    };
+  }
+
+  return null;
+}
+
+function compareFixtures(fixtures) {
+  const sporty = fixtures.filter(
+    x => x.bookmaker === "sportybet_gh"
+  );
+
+  const footballcom = fixtures.filter(
+    x => x.bookmaker === "footballcom_gh"
+  );
+
+  const verified = [];
+  const potential = [];
+  const review = [];
+
+  for (const a of sporty) {
+    for (const b of footballcom) {
+      if (a.sport !== b.sport) continue;
+
+      const match = comparePair(a, b);
+      if (!match) continue;
+
+      if (match.status === "verified") verified.push(match);
+      else if (match.status === "potential") potential.push(match);
+      else review.push(match);
+    }
+  }
+
+  const sort = (a, b) =>
+    a.date.localeCompare(b.date) ||
+    a.kickoff.localeCompare(b.kickoff) ||
+    b.confidence - a.confidence;
+
+  verified.sort(sort);
+  potential.sort(sort);
+  review.sort(sort);
+
+  return { verified, potential, review };
+}
+
+exports.handler = async function(event) {
+  if (event.httpMethod === "OPTIONS") {
+    return reply(200, { ok: true });
+  }
+
+  if (event.httpMethod !== "POST") {
+    return reply(405, {
+      ok: false,
+      error: "Only POST requests are accepted."
+    });
+  }
+
+  const apiKey = process.env.MBC_API_KEY;
+
+  if (!apiKey) {
+    return reply(500, {
+      ok: false,
+      error: "MBC_API_KEY is missing from Netlify environment variables."
+    });
+  }
+
+  let body;
+
+  try {
+    body = JSON.parse(event.body || "{}");
+  } catch {
+    return reply(400, {
+      ok: false,
+      error: "Invalid JSON request body."
+    });
+  }
+
+  const date = body.date;
+
+  if (!validDate(date)) {
+    return reply(400, {
+      ok: false,
+      error: "A valid date in YYYY-MM-DD format is required."
+    });
+  }
+
+  const requestedBookmakers = Array.isArray(body.bookmakers)
+    ? body.bookmakers
+    : body.bookmaker
+      ? [body.bookmaker]
+      : [];
+
+  const bookmakers = [
+    ...new Set(requestedBookmakers)
+  ].filter(key =>
+    Object.prototype.hasOwnProperty.call(BOOKMAKERS, key)
+  );
+
+  if (!bookmakers.length) {
+    return reply(400, {
+      ok: false,
+      error: "Select SportyBet Ghana, Football.com Ghana, or both."
+    });
+  }
+
+  const requestedSports = Array.isArray(body.sports)
+    ? body.sports
+    : body.sport
+      ? [body.sport]
+      : Object.keys(SPORTS);
+
+  const sports = [
+    ...new Set(requestedSports)
+  ]
+    .filter(key =>
+      Object.prototype.hasOwnProperty.call(SPORTS, key)
+    )
+    .filter(key => key !== "soccer");
+
+  if (!sports.length) {
+    return reply(400, {
+      ok: false,
+      error: "Select at least one sport."
+    });
+  }
+
+  const tasks = [];
+
+  for (const bookmaker of bookmakers) {
+    for (const sport of sports) {
+      tasks.push(() =>
+        searchOne(bookmaker, sport, date, apiKey)
+      );
+    }
+  }
+
+  const results = await runTasks(tasks, CONCURRENCY);
+
+  const fixtures = [];
+  const errors = [];
+  const providerCounts = {};
+  const catalogueCounts = {};
+
+  for (const result of results) {
+    if (!result) continue;
+
+    if (result.error) {
+      errors.push(result.error);
+      continue;
+    }
+
+    fixtures.push(...result.events);
+
+    providerCounts[
+      `${result.bookmaker}:${result.sport}`
+    ] = result.count;
+
+    catalogueCounts[
+      `${result.bookmaker}:${result.sport}`
+    ] = result.catalogue_count;
+  }
+
+  const unique = new Map();
+
+  for (const item of fixtures) {
+    const key = [
+      item.bookmaker,
+      item.sport,
+      item.id,
+      item.kickoff,
+      clean(item.home),
+      clean(item.away)
+    ].join("|");
+
+    if (!unique.has(key)) unique.set(key, item);
+  }
+
+  const allFixtures = [...unique.values()];
+
+  const bothSelected =
+    bookmakers.includes("sportybet_gh") &&
+    bookmakers.includes("footballcom_gh");
+
+  const comparison = bothSelected
+    ? compareFixtures(allFixtures)
+    : { verified: [], potential: [], review: [] };
+
+  return reply(200, {
+    ok: true,
+    date,
+    selected_bookmakers: bookmakers,
+    selected_sports: sports,
+    comparison_performed: bothSelected,
+
+    searches_requested: tasks.length,
+    searches_completed: results.filter(
+      x => x && !x.error
+    ).length,
+    searches_failed: errors.length,
+
+    total_fixtures: allFixtures.length,
+
+    bookmaker_counts: {
+      sportybet_gh: allFixtures.filter(
+        x => x.bookmaker === "sportybet_gh"
+      ).length,
+      footballcom_gh: allFixtures.filter(
+        x => x.bookmaker === "footballcom_gh"
+      ).length
+    },
+
+    provider_counts: providerCounts,
+    catalogue_counts: catalogueCounts,
+
+    verified_count: comparison.verified.length,
+    potential_count: comparison.potential.length,
+    review_count: comparison.review.length,
+
+    fixtures: allFixtures,
+    verified: comparison.verified,
+    potential: comparison.potential,
+    review: comparison.review,
+
+    errors
+  });
 };
