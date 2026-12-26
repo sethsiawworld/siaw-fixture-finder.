@@ -1,5 +1,5 @@
 
-exports.handler = async function () {
+export const handler = async () => {
   const url = new URL(
     "https://www.sportybet.com/api/gh/factsCenter/pcUpcomingEvents"
   );
@@ -15,44 +15,28 @@ exports.handler = async function () {
     _t: String(Date.now())
   };
 
-  Object.entries(params).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
-  });
+  }
 
   try {
     const response = await fetch(url.toString(), {
       method: "GET",
       headers: {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "Current-Country": "GH"
+        Accept: "application/json",
+        "Current-Country": "GH",
+        "User-Agent": "Mozilla/5.0"
       }
     });
 
     const raw = await response.text();
 
-    let body;
+    let parsed;
     try {
-      body = JSON.parse(raw);
+      parsed = JSON.parse(raw);
     } catch {
-      body = null;
+      parsed = null;
     }
-
-    const data = body?.data || {};
-    const tournaments = Array.isArray(data.tournaments)
-      ? data.tournaments
-      : [];
-
-    const fixtures = tournaments.flatMap(tournament =>
-      (tournament.events || []).map(event => ({
-        eventId: event.eventId,
-        home: event.homeTeamName,
-        away: event.awayTeamName,
-        kickoff: event.estimateStartTime,
-        competition: tournament.name,
-        country: tournament.categoryName
-      }))
-    );
 
     return {
       statusCode: 200,
@@ -62,14 +46,9 @@ exports.handler = async function () {
       body: JSON.stringify({
         test: "SportyBet Ghana direct feed",
         httpStatus: response.status,
-        bizCode: body?.bizCode ?? null,
-        providerMessage: body?.message ?? null,
-        totalFixtures: data.totalNum ?? fixtures.length,
-        tournamentsFound: tournaments.length,
-        fixturesFound: fixtures.length,
-        fixtures: fixtures.slice(0, 5),
-        responseKeys: body ? Object.keys(body) : [],
-        rawPreview: body ? undefined : raw.slice(0, 500)
+        providerCode: parsed?.bizCode ?? null,
+        providerMessage: parsed?.message ?? null,
+        response: parsed ?? raw.slice(0, 10000)
       }, null, 2)
     };
   } catch (error) {
