@@ -12,12 +12,16 @@ export default async (request) => {
 
   try {
     const url = new URL(request.url);
+
     const bookmaker =
       url.searchParams.get("bookmaker") || "sportybet_gh";
 
-    const allowed = ["sportybet_gh", "football.com_gh"];
+    const allowedBookmakers = [
+      "sportybet_gh",
+      "football.com_gh"
+    ];
 
-    if (!allowed.includes(bookmaker)) {
+    if (!allowedBookmakers.includes(bookmaker)) {
       return new Response(
         JSON.stringify({ error: "Unsupported bookmaker." }),
         { status: 400, headers }
@@ -28,46 +32,56 @@ export default async (request) => {
 
     if (!apiKey) {
       return new Response(
-        JSON.stringify({ error: "MBC_API_KEY is missing." }),
+        JSON.stringify({ error: "MBC_API_KEY is not configured." }),
         { status: 500, headers }
       );
     }
+
+    const today = "2026-12-26";
 
     const response = await fetch(
       "https://api.managebetcodes.app/v1/events/search",
       {
         method: "POST",
         headers: {
-          "X-API-Key": apiKey,
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
+          "X-API-Key": apiKey
         },
         body: JSON.stringify({
           bookmaker,
           sport: "football",
-          queries: ["Aston Villa vs Leeds United"]
+          queries: [
+            {
+              q: "Aston Villa vs Leeds United",
+              from: today,
+              to: today,
+              limit: 10
+            }
+          ]
         })
       }
     );
 
     const data = await response.json();
 
-    return new Response(JSON.stringify({
-      success: response.ok,
-      bookmaker_requested: bookmaker,
-      provider_status: response.status,
-      result: data
-    }), {
-      status: response.status,
-      headers
-    });
+    return new Response(
+      JSON.stringify({
+        success: response.ok,
+        bookmaker_requested: bookmaker,
+        provider_status: response.status,
+        result: data
+      }),
+      { status: response.status, headers }
+    );
 
   } catch (error) {
-    return new Response(JSON.stringify({
-      success: false,
-      error: error.message
-    }), {
-      status: 500,
-      headers
-    });
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: "Unable to search fixtures.",
+        details: error.message
+      }),
+      { status: 500, headers }
+    );
   }
 };
