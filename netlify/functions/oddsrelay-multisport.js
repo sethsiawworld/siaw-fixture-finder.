@@ -37,7 +37,9 @@ function json(data, status = 200) {
 }
 
 function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
+    return false;
+  }
 
   const parsed = new Date(`${value}T00:00:00Z`);
 
@@ -183,9 +185,10 @@ async function readArchive(
 async function searchBookmaker(
   apiKey,
   date,
-  sport,
+  providerSport,
   apiBookmaker,
-  frontendBookmaker
+  frontendBookmaker,
+  frontendSport
 ) {
   const response = await fetch(
     "https://api.managebetcodes.app/v1/events/search",
@@ -198,7 +201,7 @@ async function searchBookmaker(
       },
       body: JSON.stringify({
         bookmaker: apiBookmaker,
-        sport,
+        sport: providerSport,
         queries: [{
           state: "all",
           from: date,
@@ -237,7 +240,7 @@ async function searchBookmaker(
       const normalized = {
         id: String(event.event_id || ""),
         event_id: String(event.event_id || ""),
-        sport_key: sport,
+        sport_key: frontendSport,
         commence_time: event.kickoff,
         home_team: event.home,
         away_team: event.away,
@@ -247,11 +250,6 @@ async function searchBookmaker(
         },
         competition_name: event.league || "",
         country: event.country || "",
-
-        // IMPORTANT:
-        // Use the frontend bookmaker key here.
-        // Football.com must be footballcom_gh,
-        // not football.com_gh.
         bookmakers: [{
           key: frontendBookmaker
         }]
@@ -291,12 +289,16 @@ export default async (request) => {
     const url = new URL(request.url);
 
     const date = url.searchParams.get("date");
-
     const bookmakerChoice =
       url.searchParams.get("bookmaker") || "both";
 
-    const sportInput =
-      url.searchParams.get("sport") || "soccer";
+    // New frontend sends a comma-separated list:
+    // sports=soccer,basketball,tennis
+    // The old single-sport parameter remains supported.
+    const sportsInput =
+      url.searchParams.get("sports") ||
+      url.searchParams.get("sport") ||
+      "soccer";
 
     if (!validDate(date)) {
       return json({
@@ -305,10 +307,23 @@ export default async (request) => {
       }, 400);
     }
 
-    if (!SPORTS[sportInput]) {
+    const requestedSports = [
+      ...new Set(
+        sportsInput.split(",")
+          .map(value => value.trim().toLowerCase())
+          .filter(Boolean)
+          .map(value => value === "football" ? "soccer" : value)
+      )
+    ];
+
+    if (
+      !requestedSports.length ||
+      requestedSports.some(sport => !SPORTS[sport])
+    ) {
       return json({
         success: false,
-        error: "Unsupported sport."
+        error: "One or more selected sports are unsupported.",
+        requested_sports: requestedSports
       }, 400);
     }
 
@@ -339,28 +354,48 @@ export default async (request) => {
       }, 500);
     }
 
-    const providerSport = SPORTS[sportInput];
-
     const archiveStore = getStore({
       name: ARCHIVE_STORE_NAME,
       consistency: "strong"
     });
 
+    // Search every selected sport and bookmaker combination.
+    const searchJobs = [];
+
+    for (const frontendSport of requestedSports) {
+      const providerSport = SPORTS[frontendSport];
+
+      for (const [frontendKey, apiBookmaker] of selectedBookmakers) {
+        searchJobs.push({
+          frontendSport,
+          providerSport,
+          frontendKey,
+          apiBookmaker
+        });
+      }
+    }
+
     const bookmakerResults = await Promise.all(
-      selectedBookmakers.map(async ([frontendKey, apiBookmaker]) => ({
-        bookmaker: frontendKey,
-        ...await searchBookmaker(
+      searchJobs.map(async job => {
+        const result = await searchBookmaker(
           apiKey,
           date,
-          providerSport,
-          apiBookmaker,
-          frontendKey
-        )
-      }))
+          job.providerSport,
+          job.apiBookmaker,
+          job.frontendKey,
+          job.frontendSport
+        );
+
+        return {
+          sport: job.frontendSport,
+          provider_sport: job.providerSport,
+          bookmaker: job.frontendKey,
+          ...result
+        };
+      })
     );
 
     let archivedNow = 0;
-
     const archiveSaveErrors = [];
 
     for (const result of bookmakerResults) {
@@ -372,12 +407,13 @@ export default async (request) => {
         archivedNow += await saveFixturesToArchive(
           archiveStore,
           date,
-          providerSport,
+          result.provider_sport,
           result.bookmaker,
           result.events
         );
       } catch (error) {
         archiveSaveErrors.push({
+          sport: result.sport,
           bookmaker: result.bookmaker,
           error: error.message
         });
@@ -389,12 +425,20 @@ export default async (request) => {
     let archiveReadError = null;
 
     try {
-      historicalFixtures = await readArchive(
-        archiveStore,
-        date,
-        providerSport,
-        selectedBookmakers.map(item => item[0])
+      const archiveGroups = await Promise.all(
+        requestedSports.map(async frontendSport => {
+          const providerSport = SPORTS[frontendSport];
+
+          return readArchive(
+            archiveStore,
+            date,
+            providerSport,
+            selectedBookmakers.map(item => item[0])
+          );
+        })
       );
+
+      historicalFixtures = archiveGroups.flat();
     } catch (error) {
       archiveReadSuccess = false;
       archiveReadError = error.message;
@@ -407,28 +451,33 @@ export default async (request) => {
     const errors = bookmakerResults
       .filter(result => !result.success)
       .map(result => ({
+        sport: result.sport,
         bookmaker: result.bookmaker,
         status: result.status,
         error: result.error
       }));
 
-    const allBookmakersFailed = bookmakerResults.every(
-      result => !result.success
-    );
+    const successfulSearches = bookmakerResults.filter(
+      result => result.success
+    ).length;
 
     return json({
-      success: !allBookmakersFailed,
+      success: successfulSearches > 0,
 
       date,
-      sport: sportInput,
-      provider_sport: providerSport,
+      sports_requested: requestedSports,
       bookmaker_requested: bookmakerChoice,
+
+      searches_completed: successfulSearches,
+      searches_requested: bookmakerResults.length,
 
       response: bookmakerEvents,
       count: bookmakerEvents.length,
 
       provider_counts: bookmakerResults.map(result => ({
+        sport: result.sport,
         bookmaker: result.bookmaker,
+        success: result.success,
         provider_count: result.provider_count || 0,
         normalized_count: result.normalized_count || 0
       })),
