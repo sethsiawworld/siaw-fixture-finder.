@@ -34,23 +34,17 @@ export default async (request) => {
     };
 
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "A valid date is required."
-        }),
-        { status: 400, headers }
-      );
+      return new Response(JSON.stringify({
+        success: false,
+        error: "A valid date is required."
+      }), { status: 400, headers });
     }
 
     if (!sports[sportInput]) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Unsupported sport."
-        }),
-        { status: 400, headers }
-      );
+      return new Response(JSON.stringify({
+        success: false,
+        error: "Unsupported sport."
+      }), { status: 400, headers });
     }
 
     const bookmakerMap = {
@@ -70,26 +64,22 @@ export default async (request) => {
         [bookmakerChoice, bookmakerMap[bookmakerChoice]]
       ];
     } else {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Unsupported bookmaker selection."
-        }),
-        { status: 400, headers }
-      );
+      return new Response(JSON.stringify({
+        success: false,
+        error: "Unsupported bookmaker selection."
+      }), { status: 400, headers });
     }
 
     const apiKey = Netlify.env.get("MBC_API_KEY");
 
     if (!apiKey) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "MBC_API_KEY is not configured."
-        }),
-        { status: 500, headers }
-      );
+      return new Response(JSON.stringify({
+        success: false,
+        error: "MBC_API_KEY is not configured."
+      }), { status: 500, headers });
     }
+
+    const providerSport = sports[sportInput];
 
     const results = await Promise.all(
       selectedBookmakers.map(async ([frontendKey, apiBookmaker]) => {
@@ -104,17 +94,13 @@ export default async (request) => {
             },
             body: JSON.stringify({
               bookmaker: apiBookmaker,
-              sport: sports[sportInput],
-              queries: [
-                {
-                  state: "upcoming",
-                  from: date,
-                  to: date,
-                  limit: 50
-                }
-              ],
-              include_unbookable: false,
-              detail: "compact"
+              sport: providerSport,
+              queries: [{
+                state: "all",
+                from: date,
+                to: date,
+                limit: 200
+              }]
             })
           }
         );
@@ -130,26 +116,50 @@ export default async (request) => {
           };
         }
 
-        const events = (data.results || []).flatMap(
-          result => result.events || []
-        );
+        const providerEvents = Array.isArray(data.results)
+          ? data.results.flatMap(result =>
+              Array.isArray(result.events) ? result.events : []
+            )
+          : [];
+
+        const events = providerEvents
+          .filter(event =>
+            event &&
+            event.home &&
+            event.away &&
+            event.kickoff
+          )
+          .map(event => {
+            const normalized = {
+              id: String(event.event_id || ""),
+              event_id: String(event.event_id || ""),
+              sport_key: sportInput,
+              commence_time: event.kickoff,
+              home_team: event.home,
+              away_team: event.away,
+              competition: {
+                name: event.league || "",
+                country: event.country || ""
+              },
+              competition_name: event.league || "",
+              country: event.country || "",
+              bookmakers: [{
+                key: frontendKey
+              }]
+            };
+
+            if (event.league_id) {
+              normalized.competition_key =
+                String(event.league_id);
+            }
+
+            return normalized;
+          });
 
         return {
           bookmaker: frontendKey,
           success: true,
-          events: events.map(event => ({
-            ...event,
-            id: event.event_id,
-            event_id: event.event_id,
-            sport: sportInput,
-            league: event.league || "",
-            competitionId: event.league || "",
-            date: event.kickoff
-              ? event.kickoff.slice(0, 10)
-              : "",
-            source: frontendKey,
-            bookmaker: frontendKey
-          }))
+          events
         };
       })
     );
@@ -166,27 +176,32 @@ export default async (request) => {
         error: result.error
       }));
 
-    return new Response(
-      JSON.stringify({
-        success: results.some(result => result.success),
+    if (results.every(result => !result.success)) {
+      return new Response(JSON.stringify({
+        success: false,
         date,
         sport: sportInput,
         bookmaker_requested: bookmakerChoice,
-        response: events,
-        count: events.length,
+        response: [],
         errors
-      }),
-      { status: 200, headers }
-    );
+      }), { status: 502, headers });
+    }
+
+    return new Response(JSON.stringify({
+      success: true,
+      date,
+      sport: sportInput,
+      bookmaker_requested: bookmakerChoice,
+      response: events,
+      count: events.length,
+      errors
+    }), { status: 200, headers });
 
   } catch (error) {
-    return new Response(
-      JSON.stringify({
-        success: false,
-        error: "Unable to retrieve fixtures.",
-        details: error.message
-      }),
-      { status: 500, headers }
-    );
+    return new Response(JSON.stringify({
+      success: false,
+      error: "Unable to retrieve fixtures.",
+      details: error.message
+    }), { status: 500, headers });
   }
 };
