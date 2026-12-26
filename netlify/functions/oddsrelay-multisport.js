@@ -1,71 +1,13 @@
+
 export default async (request) => {
   const headers = {
     "Content-Type": "application/json",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*"
   };
 
-  const SPORTS = [
-    "american_football",
-    "baseball",
-    "basketball",
-    "cricket",
-    "ice_hockey",
-    "rugby_league",
-    "rugby_union",
-    "soccer",
-    "tennis"
-  ];
-
-  const ALL_BOOKMAKERS = [
-    "sportybet_gh",
-    "footballcom_gh"
-  ];
-
-  function validDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
-      return false;
-    }
-
-    const parsed = new Date(value + "T00:00:00Z");
-
-    return Number.isFinite(parsed.getTime()) &&
-      parsed.toISOString().slice(0, 10) === value;
-  }
-
-  function extractEvents(data) {
-    if (Array.isArray(data.data)) return data.data;
-    if (Array.isArray(data.response)) return data.response;
-    if (Array.isArray(data.events)) return data.events;
-    return [];
-  }
-
-  function getError(data, fallback) {
-    return data.message ||
-      data.error ||
-      data.code ||
-      fallback;
-  }
-
-  function normaliseHistoricalEvent(record, selectedBookmakers) {
-    const event = record.event &&
-      typeof record.event === "object"
-      ? { ...record.event }
-      : { ...record };
-
-    const bookmakerRows =
-      record.bookmakers ||
-      event.bookmakers ||
-      [];
-
-    event.bookmakers = Array.isArray(bookmakerRows)
-      ? bookmakerRows.filter(bookmaker =>
-          selectedBookmakers.includes(bookmaker.key)
-        )
-      : [];
-
-    event.source = "OddsRelay Ghana Historical";
-
-    return event;
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers });
   }
 
   try {
@@ -75,302 +17,164 @@ export default async (request) => {
     const bookmakerChoice =
       url.searchParams.get("bookmaker") || "both";
 
-    if (!validDate(date)) {
+    const sportInput =
+      url.searchParams.get("sport") || "soccer";
+
+    const sports = {
+      soccer: "football",
+      football: "football",
+      basketball: "basketball",
+      american_football: "american_football",
+      baseball: "baseball",
+      cricket: "cricket",
+      ice_hockey: "ice_hockey",
+      rugby_league: "rugby_league",
+      rugby_union: "rugby_union",
+      tennis: "tennis"
+    };
+
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return new Response(
         JSON.stringify({
-          error: "Please provide a valid calendar date in YYYY-MM-DD format."
+          success: false,
+          error: "A valid date is required."
         }),
         { status: 400, headers }
       );
     }
 
-    if (!["both", ...ALL_BOOKMAKERS].includes(bookmakerChoice)) {
+    if (!sports[sportInput]) {
       return new Response(
         JSON.stringify({
-          error: "Invalid bookmaker selection."
+          success: false,
+          error: "Unsupported sport."
         }),
         { status: 400, headers }
       );
     }
 
-    const selectedBookmakers =
-      bookmakerChoice === "both"
-        ? [...ALL_BOOKMAKERS]
-        : [bookmakerChoice];
+    const bookmakerMap = {
+      sportybet_gh: "sportybet_gh",
+      footballcom_gh: "football.com_gh"
+    };
 
-    const apiKey = Netlify.env.get("ODDSRELAY_API_KEY");
+    let selectedBookmakers;
+
+    if (bookmakerChoice === "both") {
+      selectedBookmakers = [
+        ["sportybet_gh", "sportybet_gh"],
+        ["footballcom_gh", "football.com_gh"]
+      ];
+    } else if (bookmakerMap[bookmakerChoice]) {
+      selectedBookmakers = [
+        [bookmakerChoice, bookmakerMap[bookmakerChoice]]
+      ];
+    } else {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "Unsupported bookmaker selection."
+        }),
+        { status: 400, headers }
+      );
+    }
+
+    const apiKey = Netlify.env.get("MBC_API_KEY");
 
     if (!apiKey) {
       return new Response(
         JSON.stringify({
-          error: "OddsRelay key is not configured."
+          success: false,
+          error: "MBC_API_KEY is not configured."
         }),
         { status: 500, headers }
       );
     }
 
-    const API_HEADERS = {
-      "Authorization": `Bearer ${apiKey}`,
-      "Accept": "application/json",
-      "Accept-Encoding": "gzip"
-    };
-
-    async function readJSON(response) {
-      return await response.json().catch(() => ({}));
-    }
-
-    async function getQuote(requestUrl) {
-      const quoteUrl = new URL(requestUrl);
-      quoteUrl.searchParams.set("quote", "true");
-
-      const response = await fetch(quoteUrl, {
-        headers: API_HEADERS
-      });
-
-      const quote = await readJSON(response);
-
-      if (!response.ok) {
-        throw new Error(
-          getError(quote, "Unable to check historical/live request cost.") +
-          " (HTTP " + response.status + ")"
+    const results = await Promise.all(
+      selectedBookmakers.map(async ([frontendKey, apiBookmaker]) => {
+        const response = await fetch(
+          "https://api.managebetcodes.app/v1/events/search",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-API-Key": apiKey,
+              "Accept": "application/json"
+            },
+            body: JSON.stringify({
+              bookmaker: apiBookmaker,
+              sport: sports[sportInput],
+              queries: [
+                {
+                  state: "upcoming",
+                  from: date,
+                  to: date,
+                  limit: 50
+                }
+              ],
+              include_unbookable: false,
+              detail: "compact"
+            })
+          }
         );
-      }
 
-      if (
-        typeof quote.cost === "number" &&
-        typeof quote.remaining === "number" &&
-        quote.cost > quote.remaining
-      ) {
-        throw new Error(
-          "Insufficient OddsRelay tokens. Quoted cost: " +
-          quote.cost + "; remaining: " + quote.remaining
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+          return {
+            bookmaker: frontendKey,
+            success: false,
+            status: response.status,
+            error: data
+          };
+        }
+
+        const events = (data.results || []).flatMap(
+          result => result.events || []
         );
-      }
 
-      return quote;
-    }
-
-    async function getPage(requestUrl) {
-      const quote = await getQuote(requestUrl);
-
-      const response = await fetch(requestUrl, {
-        headers: API_HEADERS
-      });
-
-      const data = await readJSON(response);
-
-      if (!response.ok) {
-        throw new Error(
-          getError(data, "OddsRelay request failed.") +
-          " (HTTP " + response.status + ")"
-        );
-      }
-
-      return {
-        data,
-        quote,
-        cost: Number(
-          response.headers.get("X-Tokens-Cost") || 0
-        )
-      };
-    }
-
-    // Ghana uses UTC+0.
-    const today = new Date().toISOString().slice(0, 10);
-    const isHistorical = date < today;
-
-    const eventsById = new Map();
-
-    let cursor = null;
-    let nextCursor = null;
-    let pagesLoaded = 0;
-    let tokensSpent = 0;
-    let lastQuote = null;
-    let archiveComplete = true;
-
-    const maxPages = 30;
-
-    if (isHistorical) {
-      const baseUrl = new URL(
-        "https://api.oddsrelay.io/v2/historical/closing"
-      );
-
-      baseUrl.searchParams.set("region", "gh");
-      baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set(
-        "bookmakers",
-        selectedBookmakers.join(",")
-      );
-      baseUrl.searchParams.set("date", date);
-      baseUrl.searchParams.set("limit", "50");
-
-      do {
-        const pageUrl = new URL(baseUrl);
-
-        if (cursor) {
-          pageUrl.searchParams.set("cursor", cursor);
-        }
-
-        const result = await getPage(pageUrl);
-        const data = result.data;
-
-        lastQuote = result.quote;
-        tokensSpent += result.cost;
-
-        const records = extractEvents(data);
-
-        for (const record of records) {
-          const event = normaliseHistoricalEvent(
-            record,
-            selectedBookmakers
-          );
-
-          if (!event.id || !event.bookmakers.length) continue;
-
-          eventsById.set(String(event.id), event);
-        }
-
-        const meta = data.meta || {};
-
-        nextCursor =
-          meta.next_cursor ||
-          data.next_cursor ||
-          null;
-
-        if (meta.complete === false) {
-          archiveComplete = false;
-        }
-
-        cursor = nextCursor;
-        pagesLoaded++;
-
-      } while (nextCursor && pagesLoaded < maxPages);
-
-    } else {
-      const baseUrl = new URL(
-        "https://api.oddsrelay.io/v2/odds/raw"
-      );
-
-      baseUrl.searchParams.set("region", "gh");
-      baseUrl.searchParams.set("sports", SPORTS.join(","));
-      baseUrl.searchParams.set(
-        "bookmakers",
-        selectedBookmakers.join(",")
-      );
-      baseUrl.searchParams.set(
-        "commenceTimeFrom",
-        date + "T00:00:00Z"
-      );
-      baseUrl.searchParams.set(
-        "commenceTimeTo",
-        date + "T23:59:59Z"
-      );
-      baseUrl.searchParams.set("limit", "250");
-
-      do {
-        const pageUrl = new URL(baseUrl);
-
-        if (cursor) {
-          pageUrl.searchParams.set("cursor", cursor);
-        }
-
-        const result = await getPage(pageUrl);
-        const data = result.data;
-
-        lastQuote = result.quote;
-        tokensSpent += result.cost;
-
-        const records = extractEvents(data);
-
-        for (const event of records) {
-          if (!event.id) continue;
-
-          const selectedRows = (
-            event.bookmakers || []
-          ).filter(bookmaker =>
-            selectedBookmakers.includes(bookmaker.key)
-          );
-
-          if (!selectedRows.length) continue;
-
-          eventsById.set(String(event.id), {
+        return {
+          bookmaker: frontendKey,
+          success: true,
+          events: events.map(event => ({
             ...event,
-            bookmakers: selectedRows,
-            source: "OddsRelay Ghana Live"
-          });
-        }
+            id: event.event_id,
+            event_id: event.event_id,
+            sport: sportInput,
+            league: event.league || "",
+            competitionId: event.league || "",
+            date: event.kickoff
+              ? event.kickoff.slice(0, 10)
+              : "",
+            source: frontendKey,
+            bookmaker: frontendKey
+          }))
+        };
+      })
+    );
 
-        const meta = data.meta || {};
+    const events = results.flatMap(
+      result => result.events || []
+    );
 
-        nextCursor =
-          meta.next_cursor ||
-          data.next_cursor ||
-          null;
-
-        cursor = nextCursor;
-        pagesLoaded++;
-
-      } while (nextCursor && pagesLoaded < maxPages);
-    }
-
-    const fixtures = Array.from(eventsById.values());
-
-    const sportCounts = {};
-
-    const bookmakerCounts = {
-      sportybet_gh: 0,
-      footballcom_gh: 0
-    };
-
-    for (const event of fixtures) {
-      const eventSport =
-        event.sport_key ||
-        event.sport ||
-        event.competition_key ||
-        "unknown";
-
-      const sport = SPORTS.find(key =>
-        eventSport === key ||
-        eventSport.startsWith(key + "_")
-      ) || eventSport;
-
-      sportCounts[sport] =
-        (sportCounts[sport] || 0) + 1;
-
-      for (const bookmaker of event.bookmakers || []) {
-        if (bookmakerCounts[bookmaker.key] !== undefined) {
-          bookmakerCounts[bookmaker.key]++;
-        }
-      }
-    }
-
-    const complete = !nextCursor && archiveComplete;
+    const errors = results
+      .filter(result => !result.success)
+      .map(result => ({
+        bookmaker: result.bookmaker,
+        status: result.status,
+        error: result.error
+      }));
 
     return new Response(
       JSON.stringify({
-        source: isHistorical
-          ? "OddsRelay Ghana Historical Closing"
-          : "OddsRelay Ghana Live",
-        region: "gh",
+        success: results.some(result => result.success),
         date,
-        historical: isHistorical,
-        bookmakerSelection: bookmakerChoice,
-        selectedBookmakers,
-        historyNote: isHistorical
-          ? "Past fixtures retrieved from the historical closing archive."
-          : "Fixtures retrieved from the live raw feed.",
-        sports: SPORTS,
-        bookmakers: selectedBookmakers,
-        totalEvents: fixtures.length,
-        sportCounts,
-        bookmakerCounts,
-        pagesLoaded,
-        complete,
-        nextCursor,
-        quotedCost: lastQuote?.cost ?? null,
-        remainingTokens: lastQuote?.remaining ?? null,
-        tokensSpent,
-        response: fixtures
+        sport: sportInput,
+        bookmaker_requested: bookmakerChoice,
+        response: events,
+        count: events.length,
+        errors
       }),
       { status: 200, headers }
     );
@@ -378,8 +182,9 @@ export default async (request) => {
   } catch (error) {
     return new Response(
       JSON.stringify({
-        error: error.message ||
-          "Unable to retrieve multi-sport fixtures."
+        success: false,
+        error: "Unable to retrieve fixtures.",
+        details: error.message
       }),
       { status: 500, headers }
     );
