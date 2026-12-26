@@ -121,15 +121,15 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <div id="reviewResults"><div class="empty">No uncertain matches found.</div></div>
 </section>
 
-<!-- NEW SEPARATE DATABASE RESULTS SECTION -->
 <section id="databaseSection">
-<h3 class="section-title">Fixture Database Results</h3>
+<h3 class="section-title">SIAW Historical Archive</h3>
 <div class="small">
-Fixtures found in Manage Bet Codes' local database. These are reference records, not confirmed SportyBet or Football.com listings.
+Historical records collected and stored by SIAW Fixture Finder. These records are separate from live bookmaker search results and do not independently prove a current bookmaker listing.
 </div>
-<div id="databaseStatus" class="status">Database search has not been run yet.</div>
+<div id="databaseStatus" class="status">Historical archive has not been checked yet.</div>
+<div id="archiveSaveStatus" class="small"></div>
 <div id="databaseResults">
- <div class="empty">Choose a date and scan to search the local fixture database.</div>
+ <div class="empty">Choose a date and scan to check the historical archive.</div>
 </div>
 </section>
 
@@ -795,30 +795,54 @@ function renderFixtures(fixtures){
   :"No bookmaker fixtures returned.";
 }
 
-/* NEW: LOCAL DATABASE DISPLAY */
+/* SIAW HISTORICAL ARCHIVE DISPLAY */
+
+function archiveBookmakerName(record){
+ const key=String(
+  record.bookmaker_key||
+  record.bookmaker||
+  record.source_key||
+  ""
+ ).toLowerCase();
+
+ if(SOURCES[key])return SOURCES[key];
+
+ if(record.source_name)return String(record.source_name);
+
+ return "Bookmaker attribution not identified";
+}
 
 function renderHistorical(fixtures){
  $("databaseResults").innerHTML=fixtures.length
   ?fixtures.map(f=>{
-   const kickoff=Date.parse(f.commence_time||"");
+   const kickoff=Date.parse(f.commence_time||f.timestamp||"");
    const time=Number.isFinite(kickoff)?clock(kickoff):"Kickoff time unavailable";
+
+   const sport=String(f.sport_key||f.sport||"").replace(/_/g," ");
+   const competition=f.competition_name||f.league_name||"Competition not supplied";
+   const source=archiveBookmakerName(f);
+   const archiveDate=f.archive_date||"";
 
    return `
     <article class="result">
-     <span class="pill">Local database record</span>
-     <span class="pill">${escapeHTML(String(f.sport_key||"").replace(/_/g," "))}</span>
-     <div class="teams">${escapeHTML(f.home_team)} vs ${escapeHTML(f.away_team)}</div>
+     <span class="pill">Historical archive record</span>
+     <span class="pill">${escapeHTML(sport||"Sport not supplied")}</span>
+     <div class="teams">${escapeHTML(f.home_team||f.home||"Home team unavailable")} vs ${escapeHTML(f.away_team||f.away||"Away team unavailable")}</div>
      <div class="meta">
-      ${escapeHTML(f.competition_name||"Competition not supplied")}
+      ${escapeHTML(competition)}
       ${f.country?" · "+escapeHTML(f.country):""}
       · ${time}
      </div>
      <div class="small">
-      Source: Manage Bet Codes local fixture database. This record does not prove bookmaker listing.
+      Archived source: ${escapeHTML(source)}
+      ${archiveDate?" · Collected: "+escapeHTML(archiveDate):""}
+     </div>
+     <div class="small">
+      Historical reference only. This record does not prove that the fixture is currently listed by a bookmaker.
      </div>
     </article>`;
   }).join("")
-  :'<div class="empty">No local database fixtures were returned for this date and sport selection. This does not prove that no match took place.</div>';
+  :'<div class="empty">No historical archive records were returned for this date and sport selection. This does not prove that no match took place.</div>';
 }
 
 /* SPORT SELECTION */
@@ -872,20 +896,25 @@ async function scan(){
  $("fixtureCount").textContent="0";
  $("pairCount").textContent="0";
 
- $("status").textContent="Connecting to Manage Bet Codes...";
+ $("status").textContent="Connecting to fixture provider...";
 
  $("results").innerHTML='<div class="empty">Checking name variations...</div>';
  $("verifiedResults").innerHTML='<div class="empty">Checking shared listings...</div>';
  $("reviewResults").innerHTML='<div class="empty">Checking uncertain similarities...</div>';
- $("databaseStatus").textContent="Searching local fixture database...";
- $("databaseResults").innerHTML='<div class="empty">Loading database records...</div>';
+ $("databaseStatus").textContent="Checking SIAW historical archive...";
+ $("archiveSaveStatus").textContent="";
+ $("databaseResults").innerHTML='<div class="empty">Loading archive records...</div>';
  $("fixtureList").textContent="Loading bookmaker fixtures...";
 
  const allEvents=[];
  const errors=[];
  const databaseErrors=[];
+ const archiveSaveErrors=[];
+
  let successfulSports=0;
  let databaseSuccessfulSports=0;
+ let archiveSavedNow=0;
+ let archiveSource="";
 
  try{
   for(let i=0;i<sports.length;i++){
@@ -904,8 +933,8 @@ async function scan(){
     const data=await response.json().catch(()=>({}));
 
     /*
-      Collect local database results independently,
-      even if bookmaker search has an error.
+      Historical archive results are collected separately.
+      They are never added to the bookmaker matching process.
     */
     if(data.historical_success===true){
      databaseSuccessfulSports++;
@@ -913,13 +942,30 @@ async function scan(){
      if(Array.isArray(data.historical_fixtures)){
       currentHistorical.push(...data.historical_fixtures);
      }
+
+     if(data.historical_source){
+      archiveSource=data.historical_source;
+     }
+
+     const newlySaved=Number(data.archive_saved_now||0);
+     if(Number.isFinite(newlySaved))archiveSavedNow+=newlySaved;
+
+     if(Array.isArray(data.archive_save_errors)){
+      archiveSaveErrors.push(...data.archive_save_errors.map(error=>({
+       sport,message:typeof error==="string"?error:JSON.stringify(error)
+      })));
+     }
+
     }else{
      databaseErrors.push({
       sport,
-      message:data.historical_error||data.error||"Database search unsuccessful"
+      message:data.historical_error||data.error||"Archive search unsuccessful"
      });
     }
 
+    /*
+      Only the live bookmaker response enters allEvents.
+    */
     if(Array.isArray(data.response)){
      allEvents.push(...data.response);
     }
@@ -937,12 +983,12 @@ async function scan(){
      data.errors.forEach(error=>{
       errors.push({
        sport,
-       message:`${error.bookmaker}: ${JSON.stringify(error.error||error.status||"Provider error")}`
+       message:`${error.bookmaker||"Provider"}: ${JSON.stringify(error.error||error.status||"Provider error")}`
       });
      });
     }
 
-    if(!response.ok&&!data.historical_success){
+    if(!response.ok){
      errors.push({sport,message:"HTTP "+response.status});
     }
 
@@ -964,28 +1010,46 @@ async function scan(){
   renderFixtures(currentFixtures);
 
   /*
-    Local database fixtures are displayed separately.
-    They are deliberately excluded from findPairs().
+    Render archive results independently.
+    No historical record is passed into findPairs().
   */
   renderHistorical(currentHistorical);
 
+  const sourceLabel=archiveSource||"Archive source not identified by the response";
+
   $("databaseStatus").textContent=
-   `${databaseSuccessfulSports} of ${sports.length} database searches completed successfully. `+
-   `${currentHistorical.length} local database fixtures returned.`;
+   `${databaseSuccessfulSports} of ${sports.length} archive searches completed successfully. `+
+   `${currentHistorical.length} historical records returned.`;
+
+  $("archiveSaveStatus").textContent=
+   `Archive source: ${sourceLabel}. Newly saved during this scan: ${archiveSavedNow}.`;
 
   if(databaseErrors.length){
-   $("databaseStatus").textContent+=" Some database searches failed: "+
+   $("databaseStatus").textContent+=" Archive search errors: "+
     databaseErrors.map(e=>`${e.sport}: ${e.message}`).join(" | ");
+  }
+
+  if(archiveSaveErrors.length){
+   $("archiveSaveStatus").textContent+=
+    " Archive save errors: "+archiveSaveErrors.map(e=>
+     `${e.sport}: ${e.message}`
+    ).join(" | ");
   }
 
   if(successfulSports===0){
    $("status").textContent=
-    "Bookmaker scan did not complete successfully. "+
-    "The separate database results are displayed below where available.";
+    "Bookmaker search returned no successful results. "+
+    "The separate historical archive results are displayed below where available.";
 
    $("verifiedResults").innerHTML='<div class="empty">Bookmaker search was unsuccessful.</div>';
    $("results").innerHTML='<div class="empty">Bookmaker search was unsuccessful.</div>';
    $("reviewResults").innerHTML='<div class="empty">Bookmaker search was unsuccessful.</div>';
+
+   if(errors.length){
+    $("status").textContent+=" Provider details: "+
+     errors.map(e=>`${e.sport}: ${e.message}`).join(" | ");
+   }
+
    return;
   }
 
@@ -1043,7 +1107,7 @@ async function scan(){
    message+=" Cross-bookmaker comparison was not performed.";
   }
 
-  message+=` Separate database results: ${currentHistorical.length}.`;
+  message+=` Separate historical archive results: ${currentHistorical.length}.`;
 
   if(errors.length){
    message+=` ${errors.length} bookmaker error(s) occurred.`;
@@ -1054,7 +1118,7 @@ async function scan(){
  }catch(error){
   $("status").textContent="Could not complete scan: "+error.message;
   $("fixtureList").textContent="No fixtures could be loaded.";
-  $("databaseStatus").textContent="Database scan could not be completed.";
+  $("databaseStatus").textContent="Historical archive scan could not be completed.";
  }finally{
   $("scanBtn").disabled=false;
  }
