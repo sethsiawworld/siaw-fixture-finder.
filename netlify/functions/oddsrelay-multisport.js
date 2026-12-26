@@ -1,4 +1,6 @@
 
+import { getStore } from "@netlify/blobs";
+
 const HEADERS = {
   "Content-Type": "application/json",
   "Cache-Control": "no-store",
@@ -25,6 +27,8 @@ const BOOKMAKERS = {
   footballcom_gh: "football.com_gh"
 };
 
+const ARCHIVE_STORE_NAME = "siaw-fixture-finder-archive";
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -41,155 +45,6 @@ function validDate(value) {
     parsed.toISOString().slice(0, 10) === value;
 }
 
-async function readResponse(response) {
-  const text = await response.text();
-
-  if (!response.ok) {
-    throw new Error(
-      `HTTP ${response.status}: ${text.slice(0, 600)}`
-    );
-  }
-
-  if (!text) return {};
-
-  if ((response.headers.get("content-type") || "")
-    .includes("text/event-stream")) {
-    const lines = text
-      .split(/\r?\n/)
-      .filter(line => line.startsWith("data:"))
-      .map(line => line.slice(5).trim())
-      .filter(Boolean);
-
-    for (const line of lines.reverse()) {
-      try {
-        return JSON.parse(line);
-      } catch (_) {}
-    }
-
-    throw new Error("Could not read the MCP event-stream response.");
-  }
-
-  try {
-    return JSON.parse(text);
-  } catch (_) {
-    throw new Error("The provider returned invalid JSON.");
-  }
-}
-
-async function searchLocalDatabase(apiKey, date, sport) {
-  const response = await fetch(
-    "https://api.managebetcodes.app/v1/mcp",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "X-API-Key": apiKey
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "mbc_search_fixtures",
-          arguments: {
-            date,
-            sport,
-            limit: 25
-          }
-        }
-      })
-    }
-  );
-
-  const result = await readResponse(response);
-
-  if (result.error) {
-    throw new Error(
-      result.error.message || "Local fixture search failed."
-    );
-  }
-
-  if (result.result?.isError) {
-    throw new Error("The local fixture tool reported an error.");
-  }
-
-  return result.result || result;
-}
-
-function extractToolData(result) {
-  if (result.structuredContent) {
-    return result.structuredContent;
-  }
-
-  const blocks = Array.isArray(result.content)
-    ? result.content
-    : [];
-
-  for (const block of blocks) {
-    if (typeof block.text !== "string") continue;
-
-    try {
-      return JSON.parse(block.text);
-    } catch (_) {
-      const first = block.text.indexOf("{");
-      const last = block.text.lastIndexOf("}");
-
-      if (first >= 0 && last > first) {
-        try {
-          return JSON.parse(block.text.slice(first, last + 1));
-        } catch (_) {}
-      }
-    }
-  }
-
-  return result;
-}
-
-function findFixtures(value, depth = 0) {
-  if (!value || depth > 5) return [];
-
-  if (Array.isArray(value)) {
-    if (value.some(item =>
-      item && typeof item === "object" &&
-      (
-        item.home || item.home_team || item.homeTeam ||
-        item.away || item.away_team || item.awayTeam
-      )
-    )) {
-      return value;
-    }
-
-    for (const item of value) {
-      const found = findFixtures(item, depth + 1);
-      if (found.length) return found;
-    }
-
-    return [];
-  }
-
-  if (typeof value !== "object") return [];
-
-  for (const key of [
-    "fixtures", "events", "matches",
-    "results", "data", "items"
-  ]) {
-    if (value[key] !== undefined) {
-      const found = findFixtures(value[key], depth + 1);
-      if (found.length) return found;
-    }
-  }
-
-  for (const nested of Object.values(value)) {
-    if (nested && typeof nested === "object") {
-      const found = findFixtures(nested, depth + 1);
-      if (found.length) return found;
-    }
-  }
-
-  return [];
-}
-
 function firstValue(...values) {
   return values.find(value =>
     value !== undefined &&
@@ -198,116 +53,114 @@ function firstValue(...values) {
   ) || "";
 }
 
-function normalizeLocalFixture(fixture, sport, date, index) {
-  const home = firstValue(
-    fixture.home,
-    fixture.home_team,
-    fixture.homeTeam,
-    fixture.teams?.home?.name,
-    fixture.participants?.[0]?.name
-  );
+function archiveRecord(event, date, sport, bookmaker) {
+  const kickoff = firstValue(event.kickoff, event.commence_time);
+  const home = firstValue(event.home, event.home_team);
+  const away = firstValue(event.away, event.away_team);
 
-  const away = firstValue(
-    fixture.away,
-    fixture.away_team,
-    fixture.awayTeam,
-    fixture.teams?.away?.name,
-    fixture.participants?.[1]?.name
-  );
-
-  const kickoff = firstValue(
-    fixture.kickoff,
-    fixture.commence_time,
-    fixture.start_time,
-    fixture.startTime,
-    fixture.fixture?.date,
-    fixture.date_time,
-    fixture.datetime
-  );
-
-  if (!home || !away || !kickoff) return null;
-
-  const timestamp = Date.parse(kickoff);
-  if (!Number.isFinite(timestamp)) return null;
-
-  if (new Date(timestamp).toISOString().slice(0, 10) !== date) {
+  if (!kickoff || !home || !away ||
+      !Number.isFinite(Date.parse(kickoff))) {
     return null;
   }
 
-  const leagueValue = firstValue(
-    fixture.league,
-    fixture.competition?.name,
-    fixture.competition_name,
-    fixture.league_name,
-    fixture.tournament?.name
+  const eventId = String(firstValue(event.event_id, event.id));
+
+  const stableIdentity = eventId || [
+    kickoff,
+    home,
+    away,
+    firstValue(event.league, event.competition_name)
+  ].join("|");
+
+  const competition = firstValue(
+    event.league,
+    event.competition_name,
+    event.competition?.name
   );
 
-  const league = typeof leagueValue === "object"
-    ? firstValue(leagueValue.name, leagueValue.title)
-    : leagueValue;
-
-  const countryValue = firstValue(
-    fixture.country,
-    fixture.competition?.country,
-    fixture.tournament?.country
+  const country = firstValue(
+    event.country,
+    event.competition?.country
   );
-
-  const country = typeof countryValue === "object"
-    ? firstValue(countryValue.name, countryValue.code)
-    : countryValue;
 
   return {
-    id: String(firstValue(
-      fixture.event_id,
-      fixture.id,
-      fixture.fixture_id,
-      `local-${sport}-${date}-${index}`
-    )),
-    sport_key: sport,
-    commence_time: new Date(timestamp).toISOString(),
-    home_team: String(home),
-    away_team: String(away),
-    competition_name: String(league || ""),
-    country: String(country || ""),
-    source: "managebetcodes_local_database",
-    source_name: "Manage Bet Codes local fixture database"
+    key: `fixtures/${date}/${sport}/${bookmaker}/${encodeURIComponent(stableIdentity)}`,
+    value: {
+      id: eventId || stableIdentity,
+      event_id: eventId || stableIdentity,
+      sport_key: sport,
+      commence_time: new Date(Date.parse(kickoff)).toISOString(),
+      home_team: String(home),
+      away_team: String(away),
+      competition_name: String(competition),
+      country: String(country),
+      bookmaker_key: bookmaker,
+      archive_date: date,
+      source: "siaw_fixture_finder_archive",
+      source_name: "SIAW Fixture Finder historical archive"
+    }
   };
 }
 
-async function getHistoricalFixtures(apiKey, date, sport) {
-  try {
-    const toolResult = await searchLocalDatabase(
-      apiKey,
-      date,
-      sport
-    );
+async function saveFixturesToArchive(
+  store,
+  date,
+  sport,
+  bookmaker,
+  events
+) {
+  const records = events
+    .map(event => archiveRecord(event, date, sport, bookmaker))
+    .filter(Boolean);
 
-    const parsed = extractToolData(toolResult);
-    const rawFixtures = findFixtures(parsed);
+  await Promise.all(records.map(record =>
+    store.setJSON(record.key, record.value)
+  ));
 
-    const fixtures = rawFixtures
-      .map((fixture, index) =>
-        normalizeLocalFixture(fixture, sport, date, index)
-      )
-      .filter(Boolean);
-
-    return {
-      success: true,
-      fixtures,
-      count: fixtures.length,
-      error: null
-    };
-  } catch (error) {
-    return {
-      success: false,
-      fixtures: [],
-      count: 0,
-      error: error.message
-    };
-  }
+  return records.length;
 }
 
-async function searchBookmaker(apiKey, date, sport, bookmaker) {
+async function readArchive(
+  store,
+  date,
+  sport,
+  selectedBookmakers
+) {
+  const prefix = `fixtures/${date}/${sport}/`;
+
+  const { blobs = [] } = await store.list({ prefix });
+
+  const allowedBookmakers = new Set(selectedBookmakers);
+
+  const records = await Promise.all(blobs.map(async blob => {
+    try {
+      return await store.get(blob.key, {
+        type: "json",
+        consistency: "strong"
+      });
+    } catch (_) {
+      return null;
+    }
+  }));
+
+  return records
+    .filter(record =>
+      record &&
+      record.archive_date === date &&
+      record.sport_key === sport &&
+      allowedBookmakers.has(record.bookmaker_key)
+    )
+    .sort((a, b) =>
+      Date.parse(a.commence_time) - Date.parse(b.commence_time)
+    );
+}
+
+async function searchBookmaker(
+  apiKey,
+  date,
+  sport,
+  bookmaker
+) {
   const response = await fetch(
     "https://api.managebetcodes.app/v1/events/search",
     {
@@ -397,8 +250,10 @@ export default async (request) => {
     const url = new URL(request.url);
 
     const date = url.searchParams.get("date");
+
     const bookmakerChoice =
       url.searchParams.get("bookmaker") || "both";
+
     const sportInput =
       url.searchParams.get("sport") || "soccer";
 
@@ -445,6 +300,11 @@ export default async (request) => {
 
     const providerSport = SPORTS[sportInput];
 
+    const archiveStore = getStore({
+      name: ARCHIVE_STORE_NAME,
+      consistency: "strong"
+    });
+
     const bookmakerResults = await Promise.all(
       selectedBookmakers.map(async ([frontendKey, apiBookmaker]) => ({
         bookmaker: frontendKey,
@@ -457,12 +317,45 @@ export default async (request) => {
       }))
     );
 
-    // Separate local database search. Never mix into bookmaker results.
-    const localResult = await getHistoricalFixtures(
-      apiKey,
-      date,
-      providerSport
-    );
+    let archivedNow = 0;
+
+    const archiveSaveErrors = [];
+
+    for (const result of bookmakerResults) {
+      if (!result.success || !result.events?.length) continue;
+
+      try {
+        archivedNow += await saveFixturesToArchive(
+          archiveStore,
+          date,
+          providerSport,
+          result.bookmaker,
+          result.events
+        );
+      } catch (error) {
+        archiveSaveErrors.push({
+          bookmaker: result.bookmaker,
+          error: error.message
+        });
+      }
+    }
+
+    let historicalFixtures = [];
+
+    let archiveReadSuccess = true;
+    let archiveReadError = null;
+
+    try {
+      historicalFixtures = await readArchive(
+        archiveStore,
+        date,
+        providerSport,
+        selectedBookmakers.map(item => item[0])
+      );
+    } catch (error) {
+      archiveReadSuccess = false;
+      archiveReadError = error.message;
+    }
 
     const bookmakerEvents = bookmakerResults.flatMap(
       result => result.events || []
@@ -476,11 +369,13 @@ export default async (request) => {
         error: result.error
       }));
 
-    const allBookmakersFailed =
-      bookmakerResults.every(result => !result.success);
+    const allBookmakersFailed = bookmakerResults.every(
+      result => !result.success
+    );
 
     return json({
       success: !allBookmakersFailed,
+
       date,
       sport: sportInput,
       provider_sport: providerSport,
@@ -490,14 +385,18 @@ export default async (request) => {
       count: bookmakerEvents.length,
       errors,
 
-      historical_fixtures: localResult.fixtures,
-      historical_count: localResult.count,
-      historical_success: localResult.success,
-      historical_error: localResult.error,
+      historical_fixtures: historicalFixtures,
+      historical_count: historicalFixtures.length,
+      historical_success: archiveReadSuccess,
+      historical_error: archiveReadError,
 
       historical_source:
-        "Manage Bet Codes local fixture database",
-      historical_is_bookmaker_listing: false
+        "SIAW Fixture Finder persistent archive",
+
+      historical_is_bookmaker_listing: false,
+
+      archive_saved_now: archivedNow,
+      archive_save_errors: archiveSaveErrors
     });
 
   } catch (error) {
