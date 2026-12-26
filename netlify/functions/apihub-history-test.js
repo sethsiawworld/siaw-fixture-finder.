@@ -9,22 +9,22 @@ export const handler = async () => {
     };
   }
 
-  const headers = {
-    Accept: "application/json",
-    Authorization: `Bearer ${key}`
-  };
-
-  async function getPage(page) {
+  try {
     const url = new URL(
-      "https://proxy.apihub.io/sportybet/v1/match/results"
+      "https://proxy.apihub.io/sportybet/v1/match/upcoming"
     );
 
     url.searchParams.set("sport_id", "sr:sport:2");
-    url.searchParams.set("date", "2026-12-24");
-    url.searchParams.set("page", String(page));
+    url.searchParams.set("page", "1");
     url.searchParams.set("page_size", "100");
 
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${key}`
+      }
+    });
+
     const raw = await response.text();
 
     let parsed;
@@ -34,71 +34,84 @@ export const handler = async () => {
       parsed = { raw: raw.slice(0, 3000) };
     }
 
-    return {
-      httpStatus: response.status,
-      parsed
-    };
-  }
+    const data = parsed?.data?.tournaments
+      ? parsed.data
+      : parsed;
 
-  try {
-    const first = await getPage(1);
-
-    const firstData =
-      first.parsed?.data?.tournaments
-        ? first.parsed.data
-        : first.parsed;
-
-    if (first.httpStatus !== 200 || !firstData?.tournaments) {
+    if (response.status !== 200 || !data?.tournaments) {
       return {
         statusCode: 200,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          test: "APIHub SBL event inspection",
-          firstPage: first
+          test: "APIHub upcoming basketball response",
+          httpStatus: response.status,
+          response: parsed
         }, null, 2)
       };
     }
 
-    const totalPages = firstData.totalPages || 1;
-    const pages = [first];
+    const tournaments = data.tournaments || [];
 
-    for (let page = 2; page <= totalPages; page++) {
-      pages.push(await getPage(page));
-    }
-
-    const tournaments = [];
-
-    for (const result of pages) {
-      const payload = result.parsed?.data?.tournaments
-        ? result.parsed.data
-        : result.parsed;
-
-      if (result.httpStatus === 200) {
-        tournaments.push(...(payload.tournaments || []));
-      }
-    }
-
-    const sblTournaments = tournaments.filter(t =>
-      /SBL/i.test(t.name || "") &&
-      /Saudi Arabia/i.test(t.category?.name || "")
+    const allEvents = tournaments.flatMap(t =>
+      (t.events || []).map(e => ({
+        ...e,
+        tournamentName: t.name,
+        categoryName: t.category?.name || "Unknown"
+      }))
     );
+
+    function describeEvent(e) {
+      return {
+        tournament: e.tournamentName,
+        country: e.categoryName,
+        eventId: e.id,
+        gameId: e.gameId,
+        homeTeam: e.homeTeam?.name,
+        awayTeam: e.awayTeam?.name,
+        startTimestamp: e.startTimestamp,
+        kickoffGhana: e.startTimestamp
+          ? new Date(e.startTimestamp * 1000)
+              .toLocaleString("en-GB", {
+                timeZone: "Africa/Accra",
+                dateStyle: "short",
+                timeStyle: "short"
+              })
+          : null,
+        marketCount: e.markets?.length || 0,
+        totalMarketSize: e.totalMarketSize ?? null,
+        sampleMarkets: (e.markets || []).slice(0, 3)
+      };
+    }
+
+    const sblEvents = allEvents.filter(e =>
+      /SBL/i.test(e.tournamentName || "") &&
+      /Saudi Arabia/i.test(e.categoryName || "")
+    );
+
+    const countries = [
+      ...new Set(allEvents.map(e => e.categoryName))
+    ].sort();
 
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        test: "APIHub Saudi Basketball League event inspection",
+        test: "APIHub upcoming basketball coverage",
         sport: "Basketball",
-        date: "2026-12-24",
-        pagesRequested: pages.length,
-        pageStatuses: pages.map(p => p.httpStatus),
-        sblTournamentCount: sblTournaments.length,
-        sblTournaments: sblTournaments.map(t => ({
-          tournamentName: t.name,
-          category: t.category,
-          eventCount: (t.events || []).length,
-          events: t.events || []
-        }))
+        httpStatus: response.status,
+        page: data.page ?? 1,
+        pageSize: data.pageSize ?? null,
+        totalEventsReported: data.totalEvents ?? null,
+        totalPages: data.totalPages ?? null,
+        eventsRetrieved: allEvents.length,
+        tournamentsFound: tournaments.length,
+        countriesFound: countries,
+        saudiArabiaFound: countries.includes("Saudi Arabia"),
+        sblUpcomingEventsFound: sblEvents.length,
+        sblUpcomingEvents: sblEvents.map(describeEvent),
+        sampleUpcomingEvents: allEvents
+          .slice(0, 30)
+          .map(describeEvent)
       }, null, 2)
     };
   } catch (error) {
