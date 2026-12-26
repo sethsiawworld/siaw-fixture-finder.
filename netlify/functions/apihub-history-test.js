@@ -53,7 +53,7 @@ export const handler = async () => {
         statusCode: 200,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          test: "APIHub basketball response structure check",
+          test: "APIHub SBL event inspection",
           firstPage: first
         }, null, 2)
       };
@@ -78,46 +78,26 @@ export const handler = async () => {
       }
     }
 
-    const countries = [
-      ...new Set(
-        tournaments.map(t => t.category?.name || "Unknown")
-      )
-    ].sort();
-
-    const ghana = tournaments.filter(t =>
-      /ghana/i.test(
-        `${t.name || ""} ${t.category?.name || ""}`
-      )
-    );
-
-    const eventCount = tournaments.reduce(
-      (sum, t) => sum + (t.events || []).length,
-      0
+    const sblTournaments = tournaments.filter(t =>
+      /SBL/i.test(t.name || "") &&
+      /Saudi Arabia/i.test(t.category?.name || "")
     );
 
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        test: "APIHub historical basketball coverage",
+        test: "APIHub Saudi Basketball League event inspection",
         sport: "Basketball",
         date: "2026-12-24",
         pagesRequested: pages.length,
         pageStatuses: pages.map(p => p.httpStatus),
-        totalEventsReported: firstData.totalEvents ?? null,
-        eventsRetrieved: eventCount,
-        totalTournamentsFound: tournaments.length,
-        countriesFound: countries,
-        ghanaFound: ghana.length > 0,
-        ghanaTournaments: ghana.map(t => ({
-          name: t.name,
+        sblTournamentCount: sblTournaments.length,
+        sblTournaments: sblTournaments.map(t => ({
+          tournamentName: t.name,
           category: t.category,
-          eventCount: (t.events || []).length
-        })),
-        allTournaments: tournaments.map(t => ({
-          name: t.name,
-          category: t.category?.name || "Unknown",
-          eventCount: (t.events || []).length
+          eventCount: (t.events || []).length,
+          events: t.events || []
         }))
       }, null, 2)
     };
