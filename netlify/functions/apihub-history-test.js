@@ -1,20 +1,20 @@
 
 export const handler = async () => {
-  const API_KEY = process.env.APIHUB_API_KEY;
+  const key = process.env.APIHUB_API_KEY;
 
-  if (!API_KEY) {
+  if (!key) {
     return {
       statusCode: 500,
-      body: JSON.stringify({ error: "APIHUB_API_KEY is missing." })
+      body: JSON.stringify({ error: "API key missing" })
     };
   }
 
   const headers = {
     Accept: "application/json",
-    Authorization: `Bearer ${API_KEY}`
+    Authorization: `Bearer ${key}`
   };
 
-  async function request(page) {
+  async function getPage(page) {
     const url = new URL(
       "https://proxy.apihub.io/sportybet/v1/match/results"
     );
@@ -27,92 +27,103 @@ export const handler = async () => {
     const response = await fetch(url, { headers });
     const raw = await response.text();
 
-    let data;
+    let parsed;
     try {
-      data = JSON.parse(raw);
+      parsed = JSON.parse(raw);
     } catch {
-      data = { raw: raw.slice(0, 3000) };
+      parsed = { raw: raw.slice(0, 3000) };
     }
 
-    return { status: response.status, data };
+    return {
+      httpStatus: response.status,
+      parsed
+    };
   }
 
   try {
-    const first = await request(1);
+    const first = await getPage(1);
 
-    if (first.status !== 200) {
+    const firstData =
+      first.parsed?.data?.tournaments
+        ? first.parsed.data
+        : first.parsed;
+
+    if (first.httpStatus !== 200 || !firstData?.tournaments) {
       return {
         statusCode: 200,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          step: "First page failed",
-          result: first
+          test: "APIHub response structure check",
+          firstPage: first
         }, null, 2)
       };
     }
 
-    const firstData = first.data?.data;
-    const totalPages = firstData?.totalPages || 1;
+    const totalPages = firstData.totalPages || 1;
     const pages = [first];
 
     for (let page = 2; page <= totalPages; page++) {
-      pages.push(await request(page));
+      pages.push(await getPage(page));
     }
 
     const tournaments = [];
 
     for (const result of pages) {
-      if (result.status !== 200) continue;
+      const payload = result.parsed?.data?.tournaments
+        ? result.parsed.data
+        : result.parsed;
 
-      for (const tournament of result.data?.data?.tournaments || []) {
-        tournaments.push({
-          id: tournament.id,
-          name: tournament.name,
-          category: tournament.category?.name || "Unknown",
-          categoryId: tournament.category?.id || null,
-          eventCount: (tournament.events || []).length,
-          events: (tournament.events || []).map(event => ({
-            id: event.id,
-            gameId: event.gameId,
-            startTimestamp: event.startTimestamp,
-            home: event.home?.name || event.homeTeam?.name || null,
-            away: event.away?.name || event.awayTeam?.name || null,
-            status: event.match_status?.stage || null
-          }))
-        });
+      if (result.httpStatus === 200) {
+        tournaments.push(...(payload.tournaments || []));
       }
     }
 
-    const countries = [...new Set(
-      tournaments.map(t => t.category)
-    )].sort();
+    const countries = [
+      ...new Set(
+        tournaments.map(t => t.category?.name || "Unknown")
+      )
+    ].sort();
 
-    const ghanaTournaments = tournaments.filter(t =>
-      /ghana/i.test(t.category) || /ghana/i.test(t.name)
+    const ghana = tournaments.filter(t =>
+      /ghana/i.test(
+        `${t.name || ""} ${t.category?.name || ""}`
+      )
+    );
+
+    const eventCount = tournaments.reduce(
+      (sum, t) => sum + (t.events || []).length,
+      0
     );
 
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        test: "APIHub complete historical football check",
-        requestedDate: "2026-12-24",
-        sport: "Football",
+        test: "APIHub historical football coverage",
+        date: "2026-12-24",
         pagesRequested: pages.length,
-        pageStatuses: pages.map(p => p.status),
-        totalEventsReported: firstData?.totalEvents ?? null,
+        pageStatuses: pages.map(p => p.httpStatus),
+        totalEventsReported: firstData.totalEvents ?? null,
+        eventsRetrieved: eventCount,
         totalTournamentsFound: tournaments.length,
         countriesFound: countries,
-        ghanaFound: ghanaTournaments.length > 0,
-        ghanaTournaments,
-        allTournaments: tournaments
+        ghanaFound: ghana.length > 0,
+        ghanaTournaments: ghana.map(t => ({
+          name: t.name,
+          category: t.category,
+          eventCount: (t.events || []).length
+        })),
+        allTournaments: tournaments.map(t => ({
+          name: t.name,
+          category: t.category?.name || "Unknown",
+          eventCount: (t.events || []).length
+        }))
       }, null, 2)
     };
   } catch (error) {
     return {
       statusCode: 500,
-      body: JSON.stringify({
-        error: error.message
-      })
+      body: JSON.stringify({ error: error.message })
     };
   }
 };
