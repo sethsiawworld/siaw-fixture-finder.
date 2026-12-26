@@ -15,7 +15,7 @@ export const handler = async () => {
     Authorization: `Bearer ${API_KEY}`
   };
 
-  const statuses = [];
+  const requestStatuses = [];
 
   async function getJson(path, params = {}) {
     const url = new URL(`${BASE}${path}`);
@@ -25,89 +25,94 @@ export const handler = async () => {
     }
 
     const response = await fetch(url, { headers });
-    const text = await response.text();
+    const body = await response.text();
 
-    statuses.push({
+    requestStatuses.push({
       endpoint: path,
       parameters: params,
       status: response.status
     });
 
     if (!response.ok) {
-      throw new Error(
-        `${path} failed with HTTP ${response.status}: ${text.slice(0, 400)}`
-      );
+      throw new Error(`HTTP ${response.status}: ${body.slice(0, 300)}`);
     }
 
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error(`${path} returned invalid JSON.`);
-    }
-
+    const parsed = JSON.parse(body);
     return parsed?.data ?? parsed;
   }
 
+  const results = [];
+
   try {
-    // First retrieve all sports currently available.
     const sportsData = await getJson("/general/sports");
 
     const sports = Array.isArray(sportsData)
       ? sportsData
       : sportsData.sports ?? [];
 
-    const results = [];
-
-    // Check the countries/categories for every available sport.
     for (const sport of sports) {
-      const categoriesData = await getJson(
-        "/general/sport/categories",
-        { sport_id: sport.id }
-      );
-
-      const categories = Array.isArray(categoriesData)
-        ? categoriesData
-        : categoriesData.categories ?? [];
-
-      const ghanaCategories = categories.filter(category =>
-        String(category.name || "")
-          .toLowerCase()
-          .includes("ghana")
-      );
-
-      const ghanaCompetitions = [];
-
-      // If Ghana exists, inspect its competitions.
-      for (const category of ghanaCategories) {
-        const tournamentsData = await getJson(
-          "/general/category/tournaments",
-          {
-            sport_id: sport.id,
-            category_id: category.id
-          }
-        );
-
-        const tournaments = Array.isArray(tournamentsData)
-          ? tournamentsData
-          : tournamentsData.tournaments ?? [];
-
-        ghanaCompetitions.push(...tournaments);
-      }
-
-      results.push({
+      const result = {
         sport: sport.name,
         sportId: sport.id,
-        providerEventCount: sport.eventSize ?? null,
-        categoriesFound: categories.length,
-        countries: categories.map(category => ({
+        categories: [],
+        ghanaFound: false,
+        ghanaCompetitions: [],
+        errors: []
+      };
+
+      try {
+        const data = await getJson(
+          "/general/sport/categories",
+          { sport_id: sport.id }
+        );
+
+        const categories = Array.isArray(data)
+          ? data
+          : data.categories ?? [];
+
+        result.categories = categories.map(category => ({
+          id: category.id,
           name: category.name,
           eventCount: category.eventSize ?? null
-        })),
-        ghanaFound: ghanaCategories.length > 0,
-        ghanaCategories,
-        ghanaCompetitions
-      });
+        }));
+
+        const ghanaCategories = categories.filter(category =>
+          String(category.name || "").toLowerCase().includes("ghana")
+        );
+
+        result.ghanaFound = ghanaCategories.length > 0;
+
+        for (const category of ghanaCategories) {
+          try {
+            const tournamentData = await getJson(
+              "/general/category/tournaments",
+              {
+                sport_id: sport.id,
+                category_id: category.id
+              }
+            );
+
+            const tournaments = Array.isArray(tournamentData)
+              ? tournamentData
+              : tournamentData.tournaments ?? [];
+
+            result.ghanaCompetitions.push(...tournaments);
+          } catch (error) {
+            result.errors.push({
+              operation: "Ghana tournament lookup",
+              category: category.name,
+              error: error.message
+            });
+          }
+        }
+      } catch (error) {
+        result.errors.push({
+          operation: "Category lookup",
+          error: error.message
+        });
+      }
+
+      results.push(result);
     }
 
     return {
@@ -116,31 +121,35 @@ export const handler = async () => {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        test: "APIHub Ghana coverage across all available sports",
+        test: "APIHub complete Ghana category coverage",
         sportsFound: sports.length,
         sportsChecked: results.length,
-        totalRequests: statuses.length,
-        requestStatuses: statuses,
+        successfulCategoryLookups: results.filter(
+          result => result.categories.length > 0
+        ).length,
+        failedSports: results
+          .filter(result => result.errors.length > 0)
+          .map(result => ({
+            sport: result.sport,
+            errors: result.errors
+          })),
         ghanaFoundInAnySport: results.some(
           result => result.ghanaFound
         ),
         sportsWithGhana: results
           .filter(result => result.ghanaFound)
           .map(result => result.sport),
+        requestStatuses,
         results
       }, null, 2)
     };
-
   } catch (error) {
     return {
       statusCode: 500,
-      headers: {
-        "Content-Type": "application/json"
-      },
       body: JSON.stringify({
-        test: "APIHub Ghana coverage across all available sports",
         error: error.message,
-        requestStatuses: statuses
+        requestStatuses,
+        partialResults: results
       }, null, 2)
     };
   }
