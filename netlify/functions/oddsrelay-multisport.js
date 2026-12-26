@@ -1,150 +1,29 @@
-const BASE_URL = "https://api.managebetcodes.app/v1";
 
-const BOOKMAKERS = {
-  sportybet_gh: "sportybet_gh",
-  footballcom_gh: "football.com_gh"
+const SPORTYBET_URL =
+  "https://www.sportybet.com/api/gh/factsCenter/wapConfigurableEventsByOrder";
+
+const PRODUCT_ID = 3;
+const PAGE_SIZE = 200;
+const MAX_PAGES = 20;
+const PAGE_DELAY_MS = 350;
+
+const SPORT_NAMES = {
+  football: "Football",
+  basketball: "Basketball",
+  american_football: "American Football",
+  baseball: "Baseball",
+  cricket: "Cricket",
+  ice_hockey: "Ice Hockey",
+  rugby_league: "Rugby League",
+  rugby_union: "Rugby Union",
+  tennis: "Tennis"
 };
 
-const SPORTS = {
-  football: "football",
-  soccer: "football",
-  basketball: "basketball",
-  american_football: "american_football",
-  baseball: "baseball",
-  cricket: "cricket",
-  ice_hockey: "ice_hockey",
-  rugby_league: "rugby_league",
-  rugby_union: "rugby_union",
-  tennis: "tennis"
-};
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
-const LIMIT = 50;
-const CONCURRENCY = 2;
-const MAX_RETRIES = 1;
-
-function reply(statusCode, data) {
-  return {
-    statusCode,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type",
-      "Access-Control-Allow-Methods": "POST, OPTIONS"
-    },
-    body: JSON.stringify(data)
-  };
-}
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function retryDelay(response, attempt) {
-  const retryAfter = response?.headers?.get("Retry-After");
-
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-
-    if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(15000, Math.max(1000, seconds * 1000));
-    }
-
-    const dateDelay = Date.parse(retryAfter) - Date.now();
-
-    if (Number.isFinite(dateDelay) && dateDelay > 0) {
-      return Math.min(15000, Math.max(1000, dateDelay));
-    }
-  }
-
-  return attempt === 0 ? 1200 : 2500;
-}
-
-async function requestJson(path, apiKey, options = {}) {
-  const method = options.method || "GET";
-
-  const headers = {
-    "X-API-Key": apiKey,
-    "Accept": "application/json",
-    "Content-Type": "application/json",
-    ...(options.headers || {})
-  };
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    let response;
-
-    try {
-      response = await fetch(`${BASE_URL}${path}`, {
-        method,
-        headers,
-        ...(options.body !== undefined
-          ? { body: JSON.stringify(options.body) }
-          : {})
-      });
-    } catch (error) {
-      if (attempt < MAX_RETRIES) {
-        await sleep(1000);
-        continue;
-      }
-
-      throw new Error(
-        `Provider network request failed: ${
-          error?.message || "Connection error"
-        }`
-      );
-    }
-
-    const raw = await response.text();
-
-    let data;
-
-    try {
-      data = raw ? JSON.parse(raw) : {};
-    } catch {
-      throw new Error("The provider returned invalid JSON.");
-    }
-
-    if (response.ok) {
-      return data;
-    }
-
-    const retryable =
-      response.status === 429 ||
-      [500, 502, 503, 504].includes(response.status);
-
-    if (retryable && attempt < MAX_RETRIES) {
-      await sleep(retryDelay(response, attempt));
-      continue;
-    }
-
-    const message =
-      data?.error?.message ??
-      data?.message ??
-      data?.error ??
-      `Provider HTTP ${response.status}`;
-
-    throw new Error(String(message));
-  }
-
-  throw new Error("Provider request failed after retry.");
-}
-
-function validDate(value) {
-  if (
-    typeof value !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(value)
-  ) {
-    return false;
-  }
-
-  const date = new Date(`${value}T00:00:00Z`);
-
-  return !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value;
-}
-
-function clean(value) {
-  return String(value ?? "")
+function normalize(value) {
+  return String(value || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -154,822 +33,505 @@ function clean(value) {
     .replace(/\s+/g, " ");
 }
 
+function getEventSport(event) {
+  const sport = event?.sport || {};
+  const category = sport?.category || {};
+
+  return {
+    name: String(sport.name || ""),
+    category: String(category.name || ""),
+    competition: String(
+      category?.tournament?.name ||
+      event?.tournament?.name ||
+      ""
+    ),
+    country: String(
+      category?.country?.name ||
+      category?.tournament?.country?.name ||
+      event?.country?.name ||
+      ""
+    ),
+    leagueId: String(
+      category?.tournament?.id ||
+      event?.tournament?.id ||
+      ""
+    )
+  };
+}
+
+function classifySport(event) {
+  const info = getEventSport(event);
+
+  const raw = normalize(
+    `${info.name} ${info.category}`
+  );
+
+  const competition = normalize(info.competition);
+
+  // Keep virtual and electronic sports separate.
+  if (
+    /\b(efootball|e soccer|esoccer|v football|virtual football|ebasketball|e basketball|etennis|e tennis|esport|esports)\b/.test(raw)
+  ) {
+    return { type: "virtual", sport: null };
+  }
+
+  const simulated =
+    /\b(simulated reality|srl|virtual|simulated|nextgen e basket|esportsbattle)\b/.test(
+      `${raw} ${competition}`
+    );
+
+  let sport = null;
+
+  if (/\b(american football|gridiron)\b/.test(raw)) {
+    sport = "american_football";
+  } else if (/\b(basketball|nba|wnba)\b/.test(raw)) {
+    sport = "basketball";
+  } else if (/\b(baseball)\b/.test(raw)) {
+    sport = "baseball";
+  } else if (/\b(cricket)\b/.test(raw)) {
+    sport = "cricket";
+  } else if (/\b(ice hockey|hockey)\b/.test(raw)) {
+    sport = "ice_hockey";
+  } else if (/\b(rugby)\b/.test(raw)) {
+    const rugbyText = `${raw} ${competition}`;
+
+    if (/\b(rugby league|super league|nrl|rugby league world cup)\b/.test(rugbyText)) {
+      sport = "rugby_league";
+    } else if (/\b(rugby union|six nations|premiership rugby|rugby championship|urc|united rugby championship)\b/.test(rugbyText)) {
+      sport = "rugby_union";
+    }
+  } else if (/\b(tennis)\b/.test(raw)) {
+    sport = "tennis";
+  } else if (/\b(football|soccer)\b/.test(raw)) {
+    sport = "football";
+  }
+
+  if (!sport) {
+    return { type: "other", sport: null };
+  }
+
+  return {
+    type: simulated ? "simulated" : "real",
+    sport
+  };
+}
+
+function getDate(timestamp) {
+  const date = new Date(Number(timestamp));
+
+  if (!Number.isFinite(date.getTime())) {
+    return null;
+  }
+
+  // Ghana uses UTC+0.
+  return date.toISOString().slice(0, 10);
+}
+
+function normalizeEvent(event) {
+  const info = getEventSport(event);
+  const classification = classifySport(event);
+
+  const kickoff = Number(event?.estimateStartTime);
+
+  if (
+    !event?.eventId ||
+    !event?.homeTeamName ||
+    !event?.awayTeamName ||
+    !Number.isFinite(kickoff)
+  ) {
+    return null;
+  }
+
+  const date = getDate(kickoff);
+
+  if (!date) return null;
+
+  return {
+    id: String(event.eventId),
+    eventId: String(event.eventId),
+    gameId: String(event.gameId || ""),
+    bookmaker: "sportybet_gh",
+    bookmaker_name: "SportyBet Ghana",
+    sport: classification.sport,
+    sport_name: SPORT_NAMES[classification.sport] || info.name,
+    fixture_type: classification.type,
+    home: String(event.homeTeamName),
+    away: String(event.awayTeamName),
+    league: info.competition || info.category || "Competition unavailable",
+    country: info.country || "",
+    league_id: info.leagueId,
+    league_certainty: info.leagueId ? "SportyBet catalogue ID" : "Catalogue name only",
+    kickoff,
+    date,
+    match_status: event.matchStatus ?? null,
+    home_normalized: normalize(event.homeTeamName),
+    away_normalized: normalize(event.awayTeamName),
+    league_normalized: normalize(info.competition || info.category)
+  };
+}
+
+async function fetchPage(pageNum) {
+  const response = await fetch(SPORTYBET_URL, {
+    method: "POST",
+    headers: {
+      "Accept": "application/json, text/plain, */*",
+      "Content-Type": "application/json",
+      "Origin": "https://www.sportybet.com",
+      "Referer": "https://www.sportybet.com/gh/m/",
+      "User-Agent":
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+    },
+    body: JSON.stringify({
+      productId: PRODUCT_ID,
+      pageNum,
+      pageSize: PAGE_SIZE
+    }),
+    signal: AbortSignal.timeout(25000)
+  });
+
+  const text = await response.text();
+
+  let data;
+
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(
+      `SportyBet page ${pageNum} returned unreadable data.`
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `SportyBet page ${pageNum} failed: HTTP ${response.status}.`
+    );
+  }
+
+  if (Number(data.bizCode) !== 10000) {
+    const code = data.bizCode ?? "unknown";
+    const message =
+      data.message ||
+      data.msg ||
+      "SportyBet did not accept the request.";
+
+    if (String(code) === "19411") {
+      throw new Error(
+        "SportyBet temporarily rate-limited the catalogue request. Please wait before scanning again. Repeated refreshes can extend the restriction."
+      );
+    }
+
+    throw new Error(
+      `SportyBet catalogue error ${code}: ${message}`
+    );
+  }
+
+  return data?.data || {};
+}
+
+async function fetchCatalogue() {
+  const events = [];
+  let pagesLoaded = 0;
+  let paginationComplete = false;
+
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1) {
+      await sleep(PAGE_DELAY_MS);
+    }
+
+    const data = await fetchPage(page);
+    pagesLoaded++;
+
+    const tournaments = Array.isArray(data.tournaments)
+      ? data.tournaments
+      : [];
+
+    for (const tournament of tournaments) {
+      const tournamentEvents = Array.isArray(tournament.events)
+        ? tournament.events
+        : [];
+
+      for (const event of tournamentEvents) {
+        events.push(event);
+      }
+    }
+
+    if (data.moreEvents === false) {
+      paginationComplete = true;
+      break;
+    }
+
+    if (data.moreEvents !== true) {
+      paginationComplete = true;
+      break;
+    }
+  }
+
+  if (!paginationComplete) {
+    throw new Error(
+      `Catalogue pagination did not finish within ${MAX_PAGES} pages. The scan was stopped to avoid returning an incomplete catalogue as complete.`
+    );
+  }
+
+  return {
+    events,
+    pagesLoaded,
+    paginationComplete
+  };
+}
+
 function similarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
 
-  const previous = Array.from(
-    { length: b.length + 1 },
-    (_, i) => i
-  );
+  const aa = a.split(" ");
+  const bb = b.split(" ");
 
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i];
+  const setA = new Set(aa);
+  const setB = new Set(bb);
 
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+  let intersection = 0;
 
-      current[j] = Math.min(
-        current[j - 1] + 1,
-        previous[j] + 1,
-        previous[j - 1] + cost
-      );
-    }
-
-    for (let j = 0; j <= b.length; j++) {
-      previous[j] = current[j];
-    }
+  for (const word of setA) {
+    if (setB.has(word)) intersection++;
   }
 
-  return 1 - previous[b.length] /
-    Math.max(a.length, b.length);
-}
+  const union = new Set([...setA, ...setB]).size;
 
-function tokenSimilarity(a, b) {
-  const A = new Set(a.split(" ").filter(Boolean));
-  const B = new Set(b.split(" ").filter(Boolean));
+  const tokenScore = union
+    ? intersection / union
+    : 0;
 
-  if (!A.size || !B.size) return 0;
+  const maxLength = Math.max(a.length, b.length);
+  const minLength = Math.min(a.length, b.length);
 
-  let common = 0;
+  if (!maxLength) return 0;
 
-  for (const token of A) {
-    if (B.has(token)) common++;
-  }
-
-  const overlap = common / Math.max(A.size, B.size);
-  const containment = common / Math.min(A.size, B.size);
-
-  return Math.max(overlap, containment * 0.90);
-}
-
-function teamInfo(value) {
-  const original = clean(value);
-
-  const women =
-    /\b(women|woman|ladies|female|w)\b/.test(original);
-
-  const men =
-    /\b(men|man|male)\b/.test(original);
-
-  const youth =
-    /\b(u ?1[0-9]|u ?2[0-3]|under ?1[0-9]|under ?2[0-3]|youth|junior|academy|reserves?|ii|iii|iv)\b/.test(original);
-
-  const normalized = original
-    .replace(/\b(women|woman|ladies|female|men|man|male|w)\b/g, " ")
-    .replace(/\b(fc|cf|afc|sc|club|football club)\b/g, " ")
-    .replace(/\b(u ?1[0-9]|u ?2[0-3]|under ?1[0-9]|under ?2[0-3]|youth|junior|academy|reserves?|ii|iii|iv)\b/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return { normalized, women, men, youth };
-}
-
-function genderInfo(league) {
-  const value = clean(league);
-
-  return {
-    women: /\b(women|woman|ladies|female)\b/.test(value),
-    men: /\b(men|male)\b/.test(value)
-  };
-}
-
-function teamScore(first, second, league) {
-  const a = teamInfo(first);
-  const b = teamInfo(second);
-  const gender = genderInfo(league);
-
-  if (!a.normalized || !b.normalized) return 0;
-
-  if (a.youth !== b.youth) return 0;
-
-  if (a.women && b.men) return 0;
-  if (a.men && b.women) return 0;
-
-  if (
-    a.women !== b.women &&
-    a.men !== b.men &&
-    !gender.women &&
-    !gender.men
-  ) {
-    return 0;
-  }
-
-  if (a.normalized === b.normalized) return 1;
+  const lengthScore = minLength / maxLength;
 
   return Math.max(
-    similarity(a.normalized, b.normalized),
-    tokenSimilarity(a.normalized, b.normalized)
+    tokenScore,
+    lengthScore * (minLength >= 5 ? 0.75 : 0.5)
   );
 }
 
-function leagueKey(value) {
-  return clean(value)
-    .replace(/\b(league|division|championship|cup)\b/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// Catalogue retrieval is allowed to fail without stopping
-// the actual bookmaker event search.
-async function getLeagueCatalogue(bookmaker, sport, apiKey) {
-  const all = [];
-  let offset = 0;
-  let snapshot = null;
-  let warning = null;
-
-  for (let page = 0; page < 10; page++) {
-    const params = new URLSearchParams({
-      bookmaker,
-      sport,
-      limit: "200",
-      offset: String(offset)
-    });
-
-    if (snapshot) {
-      params.set("snapshot", snapshot);
-    }
-
-    let data;
-
-    try {
-      data = await requestJson(
-        `/leagues?${params.toString()}`,
-        apiKey
-      );
-    } catch (error) {
-      warning =
-        `League catalogue unavailable for ${bookmaker}/${sport}: ` +
-        error.message;
-      break;
-    }
-
-    if (!Array.isArray(data.leagues)) {
-      warning =
-        `League catalogue returned an unexpected format for ${bookmaker}/${sport}.`;
-      break;
-    }
-
-    all.push(...data.leagues);
-
-    if (!data.has_more || data.next_offset == null) {
-      break;
-    }
-
-    snapshot = data.snapshot ?? snapshot;
-    offset = data.next_offset;
-
-    if (page === 9 && data.has_more) {
-      warning =
-        `League catalogue pagination limit reached for ${bookmaker}/${sport}.`;
-    }
+function sameCompetition(a, b) {
+  if (a.league_id && b.league_id) {
+    return a.league_id === b.league_id;
   }
 
-  return {
-    leagues: all,
-    warning
-  };
-}
-
-function resolveLeague(eventLeague, catalogue) {
-  const target = leagueKey(eventLeague);
-
-  if (!target) {
-    return {
-      country: null,
-      leagueId: null,
-      certainty: "missing",
-      reason: "Event competition name is missing"
-    };
-  }
-
-  const exact = catalogue.filter(item =>
-    leagueKey(item.name ?? item.league_name ?? "") === target
+  return (
+    a.league_normalized &&
+    a.league_normalized === b.league_normalized
   );
-
-  if (exact.length === 1) {
-    return {
-      country: clean(exact[0].country),
-      leagueId: exact[0].league_id ?? null,
-      certainty: "exact",
-      reason: "Unique exact competition found in provider league catalogue"
-    };
-  }
-
-  if (exact.length > 1) {
-    const countries = [
-      ...new Set(
-        exact.map(item => clean(item.country)).filter(Boolean)
-      )
-    ];
-
-    if (countries.length === 1 && countries[0]) {
-      return {
-        country: countries[0],
-        leagueId: null,
-        certainty: "country-only",
-        reason: "Several catalogue entries share the name and country"
-      };
-    }
-
-    return {
-      country: null,
-      leagueId: null,
-      certainty: "ambiguous",
-      reason: "Competition name exists in multiple countries"
-    };
-  }
-
-  const near = catalogue
-    .map(item => ({
-      item,
-      score: similarity(
-        target,
-        leagueKey(item.name ?? item.league_name ?? "")
-      )
-    }))
-    .filter(x => x.score >= 0.90)
-    .sort((a, b) => b.score - a.score);
-
-  if (near.length === 1) {
-    return {
-      country: clean(near[0].item.country),
-      leagueId: near[0].item.league_id ?? null,
-      certainty: "approximate",
-      reason: "Competition name is similar but not an exact catalogue match"
-    };
-  }
-
-  return {
-    country: null,
-    leagueId: null,
-    certainty: "unknown",
-    reason: "Competition could not be resolved in the league catalogue"
-  };
-}
-
-function eventKickoff(event) {
-  const value =
-    event.kickoff ??
-    event.start_time ??
-    event.startTime ??
-    event.date ??
-    null;
-
-  if (!value) return null;
-
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime())
-    ? null
-    : date.toISOString();
-}
-
-function normalizeEvent(event, bookmaker, sport, catalogue) {
-  const home = String(
-    event.home ?? event.home_team ?? ""
-  ).trim();
-
-  const away = String(
-    event.away ?? event.away_team ?? ""
-  ).trim();
-
-  const kickoff = eventKickoff(event);
-
-  const league = String(
-    event.league ??
-    event.league_name ??
-    event.competition ??
-    ""
-  ).trim();
-
-  const resolved = resolveLeague(league, catalogue);
-
-  return {
-    id: String(event.event_id ?? event.id ?? ""),
-    bookmaker,
-    sport,
-    home,
-    away,
-    league,
-    country: resolved.country || null,
-    league_id: resolved.leagueId,
-    league_certainty: resolved.certainty,
-    league_reason: resolved.reason,
-    kickoff,
-    date: kickoff ? kickoff.slice(0, 10) : null,
-    confidence: event.confidence ?? null,
-    bookable: event.bookable ?? null,
-    live: event.live ?? false
-  };
-}
-
-async function searchOne(bookmakerKey, sportKey, date, apiKey) {
-  const bookmaker = BOOKMAKERS[bookmakerKey];
-  const sport = SPORTS[sportKey];
-
-  const catalogueResult = await getLeagueCatalogue(
-    bookmaker,
-    sport,
-    apiKey
-  );
-
-  const catalogue = catalogueResult.leagues;
-
-  const request = {
-    bookmaker,
-    sport,
-    queries: [{
-      state: "all",
-      from: date,
-      to: date,
-      limit: LIMIT
-    }],
-    include_markets: false,
-    include_unbookable: false,
-    detail: "compact"
-  };
-
-  // Event search is independent of catalogue success.
-  const payload = await requestJson(
-    "/events/search",
-    apiKey,
-    {
-      method: "POST",
-      body: request
-    }
-  );
-
-  const events = [];
-
-  const groups = Array.isArray(payload.results)
-    ? payload.results
-    : [];
-
-  if (groups.length) {
-    for (const result of groups) {
-      const resultEvents = Array.isArray(result.events)
-        ? result.events
-        : [];
-
-      for (const event of resultEvents) {
-        const normalized = normalizeEvent(
-          event,
-          bookmakerKey,
-          sportKey,
-          catalogue
-        );
-
-        if (normalized.home && normalized.away) {
-          events.push(normalized);
-        }
-      }
-    }
-  } else if (Array.isArray(payload.events)) {
-    for (const event of payload.events) {
-      const normalized = normalizeEvent(
-        event,
-        bookmakerKey,
-        sportKey,
-        catalogue
-      );
-
-      if (normalized.home && normalized.away) {
-        events.push(normalized);
-      }
-    }
-  }
-
-  return {
-    bookmaker: bookmakerKey,
-    sport: sportKey,
-    count: events.length,
-    catalogue_count: catalogue.length,
-    catalogue_warning: catalogueResult.warning,
-    events
-  };
-}
-
-async function runTasks(tasks, concurrency) {
-  const results = new Array(tasks.length);
-  let next = 0;
-
-  async function worker() {
-    while (true) {
-      const index = next++;
-
-      if (index >= tasks.length) return;
-
-      try {
-        results[index] = await tasks[index]();
-      } catch (error) {
-        results[index] = {
-          error: error?.message ?? "Search failed"
-        };
-      }
-    }
-  }
-
-  await Promise.all(
-    Array.from(
-      { length: Math.min(concurrency, tasks.length) },
-      () => worker()
-    )
-  );
-
-  return results;
-}
-
-function competitionComparison(a, b) {
-  const nameA = leagueKey(a.league);
-  const nameB = leagueKey(b.league);
-
-  if (!nameA || !nameB) {
-    return {
-      match: false,
-      verified: false,
-      reason: "Competition information is missing"
-    };
-  }
-
-  const score = Math.max(
-    similarity(nameA, nameB),
-    tokenSimilarity(nameA, nameB)
-  );
-
-  if (score < 0.88) {
-    return {
-      match: false,
-      verified: false,
-      reason: "Competition names differ"
-    };
-  }
-
-  if (a.country && b.country && a.country !== b.country) {
-    return {
-      match: false,
-      verified: false,
-      reason: "Competition countries differ"
-    };
-  }
-
-  const countryConfirmed =
-    Boolean(a.country && b.country && a.country === b.country);
-
-  const exactNames = nameA === nameB;
-
-  const catalogueConfirmed =
-    a.league_certainty === "exact" &&
-    b.league_certainty === "exact";
-
-  return {
-    match: true,
-    verified: exactNames && countryConfirmed && catalogueConfirmed,
-    reason: countryConfirmed
-      ? "Competition name and country agree"
-      : "Competition country is not confirmed"
-  };
-}
-
-function comparePair(a, b) {
-  if (a.sport !== b.sport) return null;
-  if (!a.date || a.date !== b.date) return null;
-  if (!a.kickoff || a.kickoff !== b.kickoff) return null;
-  if (!a.id || !b.id || a.id === b.id) return null;
-
-  const competition = competitionComparison(a, b);
-
-  const homeScore = teamScore(a.home, b.home, a.league);
-  const awayScore = teamScore(a.away, b.away, a.league);
-
-  const reverseHome = teamScore(a.home, b.away, a.league);
-  const reverseAway = teamScore(a.away, b.home, a.league);
-
-  const direct = (homeScore + awayScore) / 2;
-  const reverse = (reverseHome + reverseAway) / 2;
-
-  const result = {
-    sport: a.sport,
-    date: a.date,
-    kickoff: a.kickoff,
-    first: {
-      bookmaker: a.bookmaker,
-      eventId: a.id,
-      home: a.home,
-      away: a.away,
-      league: a.league,
-      country: a.country
-    },
-    second: {
-      bookmaker: b.bookmaker,
-      eventId: b.id,
-      home: b.home,
-      away: b.away,
-      league: b.league,
-      country: b.country
-    },
-    homeSimilarity: Number(homeScore.toFixed(3)),
-    awaySimilarity: Number(awayScore.toFixed(3)),
-    reverseSimilarity: Number(reverse.toFixed(3)),
-    confidence: Number(direct.toFixed(3)),
-    competitionReason: competition.reason
-  };
-
-  if (
-    reverse > direct &&
-    reverseHome >= 0.68 &&
-    reverseAway >= 0.68
-  ) {
-    return {
-      ...result,
-      status: "review",
-      reason: "Possible match, but home and away order is reversed"
-    };
-  }
-
-  if (!competition.match) {
-    if (homeScore >= 0.68 && awayScore >= 0.68) {
-      return {
-        ...result,
-        status: "review",
-        reason: competition.reason
-      };
-    }
-
-    return null;
-  }
-
-  if (homeScore >= 0.90 && awayScore >= 0.90) {
-    if (competition.verified) {
-      return {
-        ...result,
-        status: "verified",
-        reason: "Both teams, exact competition identity, country, date, kickoff and home-away order agree; event IDs are distinct"
-      };
-    }
-
-    return {
-      ...result,
-      status: "potential",
-      reason: "Strong fixture match, but competition identity is not fully confirmed"
-    };
-  }
-
-  if (homeScore >= 0.72 && awayScore >= 0.72) {
-    return {
-      ...result,
-      status: "potential",
-      reason: "Likely team-name variations; further confirmation is required"
-    };
-  }
-
-  if (homeScore >= 0.50 || awayScore >= 0.50) {
-    return {
-      ...result,
-      status: "review",
-      reason: "Partial team-name similarity; manual review required"
-    };
-  }
-
-  return null;
 }
 
 function compareFixtures(fixtures) {
-  const sporty = fixtures.filter(
-    x => x.bookmaker === "sportybet_gh"
-  );
-
-  const footballcom = fixtures.filter(
-    x => x.bookmaker === "footballcom_gh"
-  );
-
   const verified = [];
   const potential = [];
   const review = [];
+  const seen = new Set();
 
-  for (const a of sporty) {
-    for (const b of footballcom) {
-      if (a.sport !== b.sport) continue;
+  for (let i = 0; i < fixtures.length; i++) {
+    const first = fixtures[i];
 
-      const match = comparePair(a, b);
+    for (let j = i + 1; j < fixtures.length; j++) {
+      const second = fixtures[j];
 
-      if (!match) continue;
+      if (first.eventId === second.eventId) continue;
+      if (first.sport !== second.sport) continue;
+      if (first.date !== second.date) continue;
+      if (first.kickoff !== second.kickoff) continue;
+      if (!sameCompetition(first, second)) continue;
 
-      if (match.status === "verified") {
-        verified.push(match);
-      } else if (match.status === "potential") {
-        potential.push(match);
+      // Home and away positions must remain in the same order.
+      const homeSimilarity = similarity(
+        first.home_normalized,
+        second.home_normalized
+      );
+
+      const awaySimilarity = similarity(
+        first.away_normalized,
+        second.away_normalized
+      );
+
+      if (homeSimilarity < 0.70 || awaySimilarity < 0.70) {
+        continue;
+      }
+
+      const key = [first.eventId, second.eventId]
+        .sort()
+        .join("|");
+
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const exactNames =
+        first.home_normalized === second.home_normalized &&
+        first.away_normalized === second.away_normalized;
+
+      const confidence = Math.round(
+        ((homeSimilarity + awaySimilarity) / 2) * 100
+      );
+
+      const item = {
+        sport: first.sport,
+        date: first.date,
+        kickoff: first.kickoff,
+        first: {
+          bookmaker: "sportybet_gh",
+          home: first.home,
+          away: first.away,
+          league: first.league,
+          eventId: first.eventId
+        },
+        second: {
+          bookmaker: "sportybet_gh",
+          home: second.home,
+          away: second.away,
+          league: second.league,
+          eventId: second.eventId
+        },
+        homeSimilarity: `${Math.round(homeSimilarity * 100)}%`,
+        awaySimilarity: `${Math.round(awaySimilarity * 100)}%`,
+        confidence: `${confidence}%`,
+        reason: exactNames
+          ? "Same teams, competition, date and exact kickoff, but separate SportyBet event IDs. Check whether these are duplicate catalogue entries."
+          : "Similar home and away names, same competition, date and exact kickoff, with separate SportyBet event IDs. Manual confirmation is required."
+      };
+
+      if (exactNames && confidence === 100) {
+        verified.push(item);
+      } else if (confidence >= 85) {
+        potential.push(item);
       } else {
-        review.push(match);
+        review.push(item);
       }
     }
   }
-
-  const sort = (a, b) =>
-    a.date.localeCompare(b.date) ||
-    a.kickoff.localeCompare(b.kickoff) ||
-    b.confidence - a.confidence;
-
-  verified.sort(sort);
-  potential.sort(sort);
-  review.sort(sort);
 
   return { verified, potential, review };
 }
 
-export const handler = async function(event) {
-  if (event.httpMethod === "OPTIONS") {
-    return reply(200, { ok: true });
-  }
+function cleanFixture(fixture) {
+  const {
+    home_normalized,
+    away_normalized,
+    league_normalized,
+    ...visible
+  } = fixture;
 
+  return visible;
+}
+
+function jsonResponse(statusCode, body) {
+  return {
+    statusCode,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    },
+    body: JSON.stringify(body)
+  };
+}
+
+export const handler = async event => {
   if (event.httpMethod !== "POST") {
-    return reply(405, {
+    return jsonResponse(405, {
       ok: false,
-      error: "Only POST requests are accepted."
+      error: "Use POST to scan SportyBet Ghana fixtures."
     });
   }
-
-  const apiKey = process.env.MBC_API_KEY;
-
-  if (!apiKey) {
-    return reply(500, {
-      ok: false,
-      error: "MBC_API_KEY is missing from Netlify environment variables."
-    });
-  }
-
-  let body;
 
   try {
-    body = JSON.parse(event.body || "{}");
-  } catch {
-    return reply(400, {
-      ok: false,
-      error: "Invalid JSON request body."
-    });
-  }
+    const body = JSON.parse(event.body || "{}");
 
-  const date = body.date;
+    const date = String(body.date || "");
+    const requestedSports = Array.isArray(body.sports)
+      ? body.sports
+      : Object.keys(SPORT_NAMES);
 
-  if (!validDate(date)) {
-    return reply(400, {
-      ok: false,
-      error: "A valid date in YYYY-MM-DD format is required."
-    });
-  }
-
-  const requestedBookmakers = Array.isArray(body.bookmakers)
-    ? body.bookmakers
-    : body.bookmaker
-      ? [body.bookmaker]
-      : [];
-
-  const bookmakers = [
-    ...new Set(requestedBookmakers)
-  ].filter(key =>
-    Object.prototype.hasOwnProperty.call(BOOKMAKERS, key)
-  );
-
-  if (!bookmakers.length) {
-    return reply(400, {
-      ok: false,
-      error: "Select SportyBet Ghana, Football.com Ghana, or both."
-    });
-  }
-
-  const requestedSports = Array.isArray(body.sports)
-    ? body.sports
-    : body.sport
-      ? [body.sport]
-      : Object.keys(SPORTS);
-
-  const sports = [
-    ...new Set(requestedSports)
-  ]
-    .filter(key =>
-      Object.prototype.hasOwnProperty.call(SPORTS, key)
-    )
-    .filter(key => key !== "soccer");
-
-  if (!sports.length) {
-    return reply(400, {
-      ok: false,
-      error: "Select at least one sport."
-    });
-  }
-
-  const tasks = [];
-
-  for (const bookmaker of bookmakers) {
-    for (const sport of sports) {
-      tasks.push(() =>
-        searchOne(bookmaker, sport, date, apiKey)
-      );
-    }
-  }
-
-  const results = await runTasks(tasks, CONCURRENCY);
-
-  const fixtures = [];
-  const errors = [];
-  const warnings = [];
-  const providerCounts = {};
-  const catalogueCounts = {};
-
-  for (const result of results) {
-    if (!result) continue;
-
-    if (result.error) {
-      errors.push(result.error);
-      continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return jsonResponse(400, {
+        ok: false,
+        error: "A valid fixture date in YYYY-MM-DD format is required."
+      });
     }
 
-    fixtures.push(...result.events);
+    const validSports = requestedSports.filter(
+      sport => Object.hasOwn(SPORT_NAMES, sport)
+    );
 
-    providerCounts[
-      `${result.bookmaker}:${result.sport}`
-    ] = result.count;
-
-    catalogueCounts[
-      `${result.bookmaker}:${result.sport}`
-    ] = result.catalogue_count;
-
-    if (result.catalogue_warning) {
-      warnings.push(result.catalogue_warning);
+    if (validSports.length === 0) {
+      return jsonResponse(400, {
+        ok: false,
+        error: "Select at least one supported sport."
+      });
     }
+
+    const catalogue = await fetchCatalogue();
+
+    const normalized = catalogue.events
+      .map(normalizeEvent)
+      .filter(Boolean);
+
+    const dateEvents = normalized.filter(
+      fixture => fixture.date === date
+    );
+
+    const selectedReal = dateEvents.filter(
+      fixture =>
+        fixture.fixture_type === "real" &&
+        validSports.includes(fixture.sport)
+    );
+
+    const selectedSimulated = dateEvents.filter(
+      fixture =>
+        fixture.fixture_type === "simulated" &&
+        validSports.includes(fixture.sport)
+    );
+
+    const virtualCount = dateEvents.filter(
+      fixture => fixture.fixture_type === "virtual"
+    ).length;
+
+    const fixtures = selectedReal.map(cleanFixture);
+    const simulatedFixtures = selectedSimulated.map(cleanFixture);
+
+    const comparisons = compareFixtures(selectedReal);
+
+    return jsonResponse(200, {
+      ok: true,
+      source: "SportyBet Ghana direct catalogue",
+      source_verified: true,
+      date,
+      selected_bookmakers: ["sportybet_gh"],
+      selected_sports: validSports,
+      total_fixtures: fixtures.length,
+      verified_count: comparisons.verified.length,
+      potential_count: comparisons.potential.length,
+      review_count: comparisons.review.length,
+      searches_requested: 1,
+      searches_completed: 1,
+      searches_failed: 0,
+      comparison_performed: true,
+      pagination_complete: catalogue.paginationComplete,
+      pages_loaded: catalogue.pagesLoaded,
+      catalogue_events_received: catalogue.events.length,
+      simulated_fixture_count: simulatedFixtures.length,
+      virtual_events_excluded: virtualCount,
+      verified: comparisons.verified,
+      potential: comparisons.potential,
+      review: comparisons.review,
+      fixtures,
+      simulated_fixtures: simulatedFixtures,
+      errors: []
+    });
+
+  } catch (error) {
+    return jsonResponse(502, {
+      ok: false,
+      error: error?.message ||
+        "The SportyBet Ghana catalogue request failed."
+    });
   }
-
-  const unique = new Map();
-
-  for (const item of fixtures) {
-    const key = [
-      item.bookmaker,
-      item.sport,
-      item.id,
-      item.kickoff,
-      clean(item.home),
-      clean(item.away)
-    ].join("|");
-
-    if (!unique.has(key)) {
-      unique.set(key, item);
-    }
-  }
-
-  const allFixtures = [...unique.values()];
-
-  const bothSelected =
-    bookmakers.includes("sportybet_gh") &&
-    bookmakers.includes("footballcom_gh");
-
-  const comparison = bothSelected
-    ? compareFixtures(allFixtures)
-    : { verified: [], potential: [], review: [] };
-
-  // Keep catalogue warnings visible to the existing HTML
-  // without counting them as failed event searches.
-  const visibleErrors = [
-    ...errors,
-    ...warnings.map(message => `Catalogue warning: ${message}`)
-  ];
-
-  return reply(200, {
-    ok: true,
-    date,
-    selected_bookmakers: bookmakers,
-    selected_sports: sports,
-    comparison_performed: bothSelected,
-
-    searches_requested: tasks.length,
-    searches_completed: results.filter(
-      x => x && !x.error
-    ).length,
-    searches_failed: errors.length,
-
-    total_fixtures: allFixtures.length,
-
-    bookmaker_counts: {
-      sportybet_gh: allFixtures.filter(
-        x => x.bookmaker === "sportybet_gh"
-      ).length,
-      footballcom_gh: allFixtures.filter(
-        x => x.bookmaker === "footballcom_gh"
-      ).length
-    },
-
-    provider_counts: providerCounts,
-    catalogue_counts: catalogueCounts,
-
-    verified_count: comparison.verified.length,
-    potential_count: comparison.potential.length,
-    review_count: comparison.review.length,
-
-    fixtures: allFixtures,
-    verified: comparison.verified,
-    potential: comparison.potential,
-    review: comparison.review,
-
-    errors: visibleErrors,
-    warnings
-  });
 };
