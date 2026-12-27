@@ -12,7 +12,7 @@ const PAGE_DELAY_MS = 350;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
 
-const CACHE_KEY = "sportybet-ghana-catalogue-v2";
+const CACHE_KEY = "sportybet-ghana-catalogue-v3";
 const COOLDOWN_KEY = "sportybet-ghana-cooldown-v1";
 const STORE_NAME = "siaw-fixture-finder-cache";
 
@@ -181,6 +181,33 @@ function normalizeEvent(event) {
   };
 }
 
+/*
+ * Keep the first occurrence of each event ID.
+ * This is catalogue-row deduplication, not match comparison.
+ */
+function uniqueByEventId(events) {
+  const seen = new Set();
+  const unique = [];
+  let duplicatesRemoved = 0;
+
+  for (const event of events) {
+    const id = String(event.eventId || "");
+
+    if (!id || seen.has(id)) {
+      duplicatesRemoved++;
+      continue;
+    }
+
+    seen.add(id);
+    unique.push(event);
+  }
+
+  return {
+    events: unique,
+    duplicatesRemoved
+  };
+}
+
 async function fetchPage(pageNum) {
   const response = await fetch(SPORTYBET_URL, {
     method: "POST",
@@ -242,7 +269,7 @@ async function fetchPage(pageNum) {
 }
 
 async function fetchCatalogue() {
-  const events = [];
+  const rawEvents = [];
   let pagesLoaded = 0;
   let paginationComplete = false;
 
@@ -267,12 +294,12 @@ async function fetchCatalogue() {
         const fixture = normalizeEvent(event);
 
         if (fixture) {
-          events.push(fixture);
+          rawEvents.push(fixture);
         }
       }
     }
 
-    if (data.moreEvents === false || data.moreEvents !== true) {
+    if (data.moreEvents !== true) {
       paginationComplete = true;
       break;
     }
@@ -284,8 +311,12 @@ async function fetchCatalogue() {
     );
   }
 
+  const unique = uniqueByEventId(rawEvents);
+
   return {
-    events,
+    events: unique.events,
+    catalogueEventsReceived: rawEvents.length,
+    duplicateEventRowsRemoved: unique.duplicatesRemoved,
     pagesLoaded,
     paginationComplete
   };
@@ -409,7 +440,7 @@ async function loadCatalogue() {
       const fresh = await fetchCatalogue();
       const record = await saveCatalogue(store, fresh);
 
-      await clearCooldown(store);
+      await clearCooldown();
 
       return catalogueResult(record, "refreshed");
     } catch (error) {
@@ -439,40 +470,340 @@ async function loadCatalogue() {
   return await cataloguePromise;
 }
 
-function similarity(a, b) {
+/* -------------------------------------------------------
+   TEAM IDENTITY AND NAME COMPARISON
+------------------------------------------------------- */
+
+const CLUB_PREFIXES = new Set([
+  "club",
+  "atletico",
+  "athletico",
+  "association",
+  "football",
+  "soccer",
+  "basketball",
+  "hockey",
+  "rugby",
+  "team"
+]);
+
+const CLUB_SUFFIXES = new Set([
+  "club",
+  "fc",
+  "cf",
+  "sc",
+  "ac",
+  "afc",
+  "bc",
+  "bk",
+  "fk",
+  "sv",
+  "if",
+  "fcf"
+]);
+
+const GENDER_WORDS = new Set([
+  "women",
+  "woman",
+  "female",
+  "ladies",
+  "w"
+]);
+
+const GEOGRAPHIC_SUFFIXES = new Set([
+  "reykjavik",
+  "cordoba",
+  "de cordoba",
+  "city",
+  "town"
+]);
+
+function competitionIsWomen's(competition) {
+  return /\b(women|woman|female|ladies)\b/.test(
+    normalize(competition)
+  );
+}
+
+function removeClubLabels(words) {
+  const result = [...words];
+
+  while (result.length > 1 && CLUB_PREFIXES.has(result[0])) {
+    result.shift();
+  }
+
+  while (
+    result.length > 1 &&
+    CLUB_SUFFIXES.has(result[result.length - 1])
+  ) {
+    result.pop();
+  }
+
+  return result;
+}
+
+function teamTokens(name, competition) {
+  let words = removeClubLabels(normalize(name).split(" "));
+
+  /*
+   * Gender wording is ignored only when the competition itself
+   * identifies the category as women's. This prevents a men's
+   * team from matching a women's team in a mixed context.
+   */
+  if (competitionIsWomen's(competition)) {
+    words = words.filter(word => !GENDER_WORDS.has(word));
+  }
+
+  return words;
+}
+
+function coreTeamTokens(name, competition) {
+  let words = teamTokens(name, competition);
+
+  /*
+   * Geographical suffixes are removed only from the end.
+   * This supports examples such as Vikingur Reykjavik/Vikingur
+   * and Belgrano de Cordoba/Belgrano.
+   */
+  while (
+    words.length > 1 &&
+    GEOGRAPHIC_SUFFIXES.has(words[words.length - 1])
+  ) {
+    words.pop();
+  }
+
+  if (
+    words.length > 2 &&
+    words[words.length - 2] === "de" &&
+    GEOGRAPHIC_SUFFIXES.has(words[words.length - 1])
+  ) {
+    words.splice(words.length - 2, 2);
+  }
+
+  return words;
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a) return b.length;
+  if (!b) return a.length;
+
+  let previous = Array.from(
+    { length: b.length + 1 },
+    (_, i) => i
+  );
+
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+
+      current[j] = Math.min(
+        current[j - 1] + 1,
+        previous[j] + 1,
+        previous[j - 1] + cost
+      );
+    }
+
+    previous = current;
+  }
+
+  return previous[b.length];
+}
+
+function editSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
 
-  const aa = a.split(" ");
-  const bb = b.split(" ");
+  const maxLength = Math.max(a.length, b.length);
 
-  const setA = new Set(aa);
-  const setB = new Set(bb);
+  if (maxLength < 4) return 0;
+
+  return Math.max(
+    0,
+    1 - levenshtein(a, b) / maxLength
+  );
+}
+
+/*
+ * A lightweight phonetic key.
+ * It groups common consonant variations and ignores vowels
+ * after the first character. It is a supporting signal, not
+ * proof that two clubs are identical.
+ */
+function phoneticKey(value) {
+  let word = normalize(value).replace(/\s+/g, "");
+
+  if (!word) return "";
+
+  word = word
+    .replace(/ph/g, "f")
+    .replace(/ck/g, "k")
+    .replace(/qu/g, "k")
+    .replace(/kh/g, "k")
+    .replace(/gh/g, "g")
+    .replace(/sh/g, "x")
+    .replace(/ch/g, "x")
+    .replace(/zh/g, "j")
+    .replace(/w/g, "v")
+    .replace(/y/g, "i")
+    .replace(/q/g, "k")
+    .replace(/c/g, "k")
+    .replace(/z/g, "s");
+
+  const first = word[0];
+
+  const rest = word
+    .slice(1)
+    .replace(/[aeiou]/g, "")
+    .replace(/(.)\1+/g, "$1");
+
+  return first + rest;
+}
+
+function phoneticSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+
+  const aa = phoneticKey(a);
+  const bb = phoneticKey(b);
+
+  if (!aa || !bb) return 0;
+
+  return editSimilarity(aa, bb);
+}
+
+function tokenSimilarity(a, b) {
+  if (!a.length || !b.length) return 0;
+
+  const setA = new Set(a);
+  const setB = new Set(b);
 
   let intersection = 0;
 
-  for (const word of setA) {
-    if (setB.has(word)) intersection++;
+  for (const token of setA) {
+    if (setB.has(token)) intersection++;
   }
 
   const union = new Set([...setA, ...setB]).size;
 
-  const tokenScore = union
-    ? intersection / union
-    : 0;
-
-  const maxLength = Math.max(a.length, b.length);
-  const minLength = Math.min(a.length, b.length);
-
-  if (!maxLength) return 0;
-
-  const lengthScore = minLength / maxLength;
-
-  return Math.max(
-    tokenScore,
-    lengthScore * (minLength >= 5 ? 0.75 : 0.5)
-  );
+  return union ? intersection / union : 0;
 }
+
+function initials(words) {
+  return words.map(word => word[0]).join("");
+}
+
+function abbreviationSimilarity(a, b) {
+  if (!a.length || !b.length) return 0;
+
+  const compactA = a.join("");
+  const compactB = b.join("");
+
+  const initialA = initials(a);
+  const initialB = initials(b);
+
+  if (
+    compactA.length >= 2 &&
+    (compactA === initialB || compactB === initialA)
+  ) {
+    return 0.94;
+  }
+
+  if (
+    initialA.length >= 2 &&
+    initialB.length >= 2 &&
+    initialA === initialB
+  ) {
+    return 0.90;
+  }
+
+  return 0;
+}
+
+function compareTeamNames(firstName, secondName, competition) {
+  const first = teamTokens(firstName, competition);
+  const second = teamTokens(secondName, competition);
+
+  const firstCore = coreTeamTokens(firstName, competition);
+  const secondCore = coreTeamTokens(secondName, competition);
+
+  if (!first.length || !second.length) {
+    return {
+      score: 0,
+      method: "insufficient team-name information"
+    };
+  }
+
+  const fullA = first.join(" ");
+  const fullB = second.join(" ");
+
+  const coreA = firstCore.join(" ");
+  const coreB = secondCore.join(" ");
+
+  if (fullA === fullB || coreA === coreB) {
+    return {
+      score: 1,
+      method: "same normalized club identity"
+    };
+  }
+
+  const abbreviation = abbreviationSimilarity(
+    first,
+    second
+  );
+
+  const coreAbbreviation = abbreviationSimilarity(
+    firstCore,
+    secondCore
+  );
+
+  const tokenScore = Math.max(
+    tokenSimilarity(first, second),
+    tokenSimilarity(firstCore, secondCore)
+  );
+
+  const compactEdit = Math.max(
+    editSimilarity(fullA.replace(/\s/g, ""), fullB.replace(/\s/g, "")),
+    editSimilarity(coreA.replace(/\s/g, ""), coreB.replace(/\s/g, ""))
+  );
+
+  const phonetic = Math.max(
+    phoneticSimilarity(fullA, fullB),
+    phoneticSimilarity(coreA, coreB)
+  );
+
+  /*
+   * Similarity is based on actual character, token and
+   * phonetic relationships. There is no name-length-only score.
+   */
+  const score = Math.max(
+    abbreviation,
+    coreAbbreviation,
+    tokenScore * 0.92,
+    compactEdit * 0.90,
+    phonetic * 0.88
+  );
+
+  let method = "combined spelling and phonetic comparison";
+
+  if (abbreviation >= 0.90 || coreAbbreviation >= 0.90) {
+    method = "possible full-name and abbreviation match";
+  } else if (phonetic >= 0.88) {
+    method = "possible pronunciation similarity";
+  } else if (coreA === coreB) {
+    method = "possible shortened geographical name";
+  }
+
+  return {
+    score: Math.min(1, score),
+    method
+  };
+}
+
+/* -------------------------------------------------------
+   COMPETITION AND FIXTURE COMPARISON
+------------------------------------------------------- */
 
 function sameCompetition(a, b) {
   if (a.league_id && b.league_id) {
@@ -490,9 +821,6 @@ function compareFixtures(fixtures) {
   const potential = [];
   const review = [];
 
-  // First group by sport, date and exact kickoff.
-  // Competition is checked separately to preserve the
-  // original fallback rule when one league ID is missing.
   const groups = new Map();
 
   for (const fixture of fixtures) {
@@ -520,39 +848,96 @@ function compareFixtures(fixtures) {
       for (let j = i + 1; j < group.length; j++) {
         const second = group[j];
 
+        if (!first.eventId || !second.eventId) continue;
+
+        // Separate event IDs are mandatory for match comparison.
         if (first.eventId === second.eventId) continue;
+
+        // Never compare reversed home/away positions.
         if (!sameCompetition(first, second)) continue;
 
-        const homeSimilarity = similarity(
-          first.home_normalized,
-          second.home_normalized
-        );
-
-        const awaySimilarity = similarity(
-          first.away_normalized,
-          second.away_normalized
-        );
-
-        if (
-          homeSimilarity < 0.70 ||
-          awaySimilarity < 0.70
-        ) {
-          continue;
-        }
-
-        const key = [first.eventId, second.eventId]
+        const pairKey = [first.eventId, second.eventId]
           .sort()
           .join("|");
 
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (seen.has(pairKey)) continue;
+
+        const home = compareTeamNames(
+          first.home,
+          second.home,
+          first.league
+        );
+
+        const away = compareTeamNames(
+          first.away,
+          second.away,
+          first.league
+        );
+
+        /*
+         * Both teams must independently meet the minimum.
+         * One strong team match cannot compensate for a weak
+         * or unrelated opposing team.
+         */
+        const minimumTeamScore = Math.min(
+          home.score,
+          away.score
+        );
+
+        const averageScore = (home.score + away.score) / 2;
 
         const exactNames =
           first.home_normalized === second.home_normalized &&
           first.away_normalized === second.away_normalized;
 
+        if (exactNames) {
+          seen.add(pairKey);
+
+          const item = {
+            sport: first.sport,
+            date: first.date,
+            kickoff: first.kickoff,
+            first: {
+              bookmaker: "sportybet_gh",
+              home: first.home,
+              away: first.away,
+              league: first.league,
+              eventId: first.eventId
+            },
+            second: {
+              bookmaker: "sportybet_gh",
+              home: second.home,
+              away: second.away,
+              league: second.league,
+              eventId: second.eventId
+            },
+            homeSimilarity: "100%",
+            awaySimilarity: "100%",
+            confidence: "100%",
+            reason:
+              "Identical team names, same competition, date and exact kickoff, but separate event IDs. Check for duplicate catalogue entries."
+          };
+
+          verified.push(item);
+          continue;
+        }
+
+        /*
+         * Do not create a review item from weak similarity.
+         * This removes the old 70% name-length false-positive
+         * route.
+         */
+        if (
+          minimumTeamScore < 0.78 ||
+          averageScore < 0.84
+        ) {
+          continue;
+        }
+
+        seen.add(pairKey);
+
         const confidence = Math.round(
-          ((homeSimilarity + awaySimilarity) / 2) * 100
+          averageScore * 100
         );
 
         const item = {
@@ -573,17 +958,19 @@ function compareFixtures(fixtures) {
             league: second.league,
             eventId: second.eventId
           },
-          homeSimilarity: `${Math.round(homeSimilarity * 100)}%`,
-          awaySimilarity: `${Math.round(awaySimilarity * 100)}%`,
+          homeSimilarity: `${Math.round(home.score * 100)}%`,
+          awaySimilarity: `${Math.round(away.score * 100)}%`,
           confidence: `${confidence}%`,
-          reason: exactNames
-            ? "Same teams, competition, date and exact kickoff, but separate SportyBet event IDs. Check whether these are duplicate catalogue entries."
-            : "Similar home and away names, same competition, date and exact kickoff, with separate SportyBet event IDs. Manual confirmation is required."
+          homeMatchMethod: home.method,
+          awayMatchMethod: away.method,
+          reason:
+            "Both home and away names show meaningful spelling, abbreviation or pronunciation similarity, with matching sport, competition, date and exact kickoff. Manual confirmation is required."
         };
 
-        if (exactNames && confidence === 100) {
-          verified.push(item);
-        } else if (confidence >= 85) {
+        if (
+          minimumTeamScore >= 0.90 &&
+          averageScore >= 0.92
+        ) {
           potential.push(item);
         } else {
           review.push(item);
@@ -592,7 +979,11 @@ function compareFixtures(fixtures) {
     }
   }
 
-  return { verified, potential, review };
+  return {
+    verified,
+    potential,
+    review
+  };
 }
 
 function cleanFixture(fixture) {
@@ -703,29 +1094,49 @@ export const handler = async event => {
       date,
       selected_bookmakers: ["sportybet_gh"],
       selected_sports: validSports,
+
+      // Unique fixture rows after same-ID removal.
       total_fixtures: fixtures.length,
+
+      // Catalogue diagnostics.
+      catalogue_events_received:
+        catalogue.catalogueEventsReceived ??
+        catalogue.events.length,
+
+      unique_catalogue_events:
+        catalogue.events.length,
+
+      duplicate_event_rows_removed:
+        catalogue.duplicateEventRowsRemoved ?? 0,
+
       verified_count: comparisons.verified.length,
       potential_count: comparisons.potential.length,
       review_count: comparisons.review.length,
+
       searches_requested: 1,
       searches_completed: 1,
       searches_failed: 0,
       comparison_performed: true,
       pagination_complete: catalogue.paginationComplete,
       pages_loaded: catalogue.pagesLoaded,
-      catalogue_events_received: catalogue.events.length,
+
       simulated_fixture_count: simulatedFixtures.length,
       virtual_events_excluded: virtualCount,
+
       cache_status: loaded.cacheStatus,
       cache_age_seconds: loaded.cacheAgeSeconds,
       catalogue_last_updated: catalogue.savedAtISO,
       cache_warning: loaded.warning,
+
       processing_time_ms: Date.now() - startedAt,
+
       verified: comparisons.verified,
       potential: comparisons.potential,
       review: comparisons.review,
+
       fixtures,
       simulated_fixtures: simulatedFixtures,
+
       errors: loaded.warning ? [loaded.warning] : []
     });
 
