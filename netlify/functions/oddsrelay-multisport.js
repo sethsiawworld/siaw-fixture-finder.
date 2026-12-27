@@ -181,10 +181,6 @@ function normalizeEvent(event) {
   };
 }
 
-/*
- * Keep the first occurrence of each event ID.
- * This is catalogue-row deduplication, not match comparison.
- */
 function uniqueByEventId(events) {
   const seen = new Set();
   const unique = [];
@@ -484,7 +480,8 @@ const CLUB_PREFIXES = new Set([
   "basketball",
   "hockey",
   "rugby",
-  "team"
+  "team",
+  "bc"
 ]);
 
 const CLUB_SUFFIXES = new Set([
@@ -544,11 +541,6 @@ function removeClubLabels(words) {
 function teamTokens(name, competition) {
   let words = removeClubLabels(normalize(name).split(" "));
 
-  /*
-   * Gender wording is ignored only when the competition itself
-   * identifies the category as women's. This prevents a men's
-   * team from matching a women's team in a mixed context.
-   */
   if (competitionIsWomen's(competition)) {
     words = words.filter(word => !GENDER_WORDS.has(word));
   }
@@ -559,24 +551,23 @@ function teamTokens(name, competition) {
 function coreTeamTokens(name, competition) {
   let words = teamTokens(name, competition);
 
-  /*
-   * Geographical suffixes are removed only from the end.
-   * This supports examples such as Vikingur Reykjavik/Vikingur
-   * and Belgrano de Cordoba/Belgrano.
-   */
-  while (
-    words.length > 1 &&
-    GEOGRAPHIC_SUFFIXES.has(words[words.length - 1])
-  ) {
-    words.pop();
-  }
+  while (words.length > 1) {
+    const last = words[words.length - 1];
 
-  if (
-    words.length > 2 &&
-    words[words.length - 2] === "de" &&
-    GEOGRAPHIC_SUFFIXES.has(words[words.length - 1])
-  ) {
-    words.splice(words.length - 2, 2);
+    if (GEOGRAPHIC_SUFFIXES.has(last)) {
+      words.pop();
+
+      if (
+        words.length > 1 &&
+        words[words.length - 1] === "de"
+      ) {
+        words.pop();
+      }
+
+      continue;
+    }
+
+    break;
   }
 
   return words;
@@ -625,12 +616,6 @@ function editSimilarity(a, b) {
   );
 }
 
-/*
- * A lightweight phonetic key.
- * It groups common consonant variations and ignores vowels
- * after the first character. It is a supporting signal, not
- * proof that two clubs are identical.
- */
 function phoneticKey(value) {
   let word = normalize(value).replace(/\s+/g, "");
 
@@ -773,10 +758,6 @@ function compareTeamNames(firstName, secondName, competition) {
     phoneticSimilarity(coreA, coreB)
   );
 
-  /*
-   * Similarity is based on actual character, token and
-   * phonetic relationships. There is no name-length-only score.
-   */
   const score = Math.max(
     abbreviation,
     coreAbbreviation,
@@ -849,11 +830,7 @@ function compareFixtures(fixtures) {
         const second = group[j];
 
         if (!first.eventId || !second.eventId) continue;
-
-        // Separate event IDs are mandatory for match comparison.
         if (first.eventId === second.eventId) continue;
-
-        // Never compare reversed home/away positions.
         if (!sameCompetition(first, second)) continue;
 
         const pairKey = [first.eventId, second.eventId]
@@ -874,11 +851,6 @@ function compareFixtures(fixtures) {
           first.league
         );
 
-        /*
-         * Both teams must independently meet the minimum.
-         * One strong team match cannot compensate for a weak
-         * or unrelated opposing team.
-         */
         const minimumTeamScore = Math.min(
           home.score,
           away.score
@@ -893,7 +865,7 @@ function compareFixtures(fixtures) {
         if (exactNames) {
           seen.add(pairKey);
 
-          const item = {
+          verified.push({
             sport: first.sport,
             date: first.date,
             kickoff: first.kickoff,
@@ -916,17 +888,11 @@ function compareFixtures(fixtures) {
             confidence: "100%",
             reason:
               "Identical team names, same competition, date and exact kickoff, but separate event IDs. Check for duplicate catalogue entries."
-          };
+          });
 
-          verified.push(item);
           continue;
         }
 
-        /*
-         * Do not create a review item from weak similarity.
-         * This removes the old 70% name-length false-positive
-         * route.
-         */
         if (
           minimumTeamScore < 0.78 ||
           averageScore < 0.84
@@ -1095,10 +1061,8 @@ export const handler = async event => {
       selected_bookmakers: ["sportybet_gh"],
       selected_sports: validSports,
 
-      // Unique fixture rows after same-ID removal.
       total_fixtures: fixtures.length,
 
-      // Catalogue diagnostics.
       catalogue_events_received:
         catalogue.catalogueEventsReceived ??
         catalogue.events.length,
