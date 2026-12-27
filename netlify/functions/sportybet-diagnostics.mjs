@@ -2,22 +2,87 @@
 const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-const SPORT_ID = "sr:sport:12";
-const CATEGORY_ID = "sr:category:82";
-const SPORT_NAME = "Rugby Union";
+const SPORTS = {
+  football: {
+    sportId: "sr:sport:1"
+  },
+  basketball: {
+    sportId: "sr:sport:2"
+  },
+  american_football: {
+    sportId: "sr:sport:16"
+  },
+  baseball: {
+    sportId: "sr:sport:3"
+  },
+  cricket: {
+    sportId: "sr:sport:21"
+  },
+  ice_hockey: {
+    sportId: "sr:sport:4"
+  },
+  rugby_league: {
+    sportId: "sr:sport:12",
+    categoryId: "sr:category:83"
+  },
+  rugby_union: {
+    sportId: "sr:sport:12",
+    categoryId: "sr:category:82"
+  },
+  tennis: {
+    sportId: "sr:sport:5"
+  }
+};
+
 const MAX_BATCHES = 20;
 const DELAY_MS = 500;
+const COUNT = 20;
+const MAX_RAW_SAMPLES = 4;
+
+function jsonResponse(status, data) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    }
+  });
+}
 
 export default async (request) => {
   try {
-    const url = new URL(request.url);
-    const date = url.searchParams.get("date") || "2026-06-26";
+    if (request.method !== "GET") {
+      return jsonResponse(405, {
+        ok: false,
+        error: "GET requests only."
+      });
+    }
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return Response.json(
-        { ok: false, error: "Date must use YYYY-MM-DD format." },
-        { status: 400 }
-      );
+    const url = new URL(request.url);
+
+    const date = url.searchParams.get("date") || "2026-12-24";
+    const sport = url.searchParams.get("sport") || "basketball";
+    const referenceGameId =
+      url.searchParams.get("gameId") || "37241";
+
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      Number.isNaN(Date.parse(`${date}T00:00:00.000Z`))
+    ) {
+      return jsonResponse(400, {
+        ok: false,
+        error: "Date must use YYYY-MM-DD format."
+      });
+    }
+
+    const config = SPORTS[sport];
+
+    if (!config) {
+      return jsonResponse(400, {
+        ok: false,
+        error: "Unsupported sport.",
+        supportedSports: Object.keys(SPORTS)
+      });
     }
 
     const startTime = Date.parse(`${date}T00:00:00.000Z`);
@@ -27,11 +92,15 @@ export default async (request) => {
     let totalEventRows = 0;
     let duplicateEventRows = 0;
     let batchesCompleted = 0;
+    let paginationComplete = false;
     let stopReason = "Maximum batch limit reached.";
 
     const seenEventIds = new Set();
     const seenCursors = new Set();
     const batches = [];
+    const rawSamples = [];
+    let referenceEventFound = false;
+    let referenceEvent = null;
 
     for (
       let batchNumber = 1;
@@ -39,15 +108,18 @@ export default async (request) => {
       batchNumber++
     ) {
       const params = new URLSearchParams({
-        count: "20",
+        count: String(COUNT),
         lastId: cursor,
-        sportId: SPORT_ID,
-        categoryId: CATEGORY_ID,
+        sportId: config.sportId,
         startTime: String(startTime),
         endTime: String(endTime),
         OperId: "2",
         _t: String(Date.now())
       });
+
+      if (config.categoryId) {
+        params.set("categoryId", config.categoryId);
+      }
 
       const response = await fetch(
         `${ENDPOINT}?${params}`,
@@ -57,20 +129,34 @@ export default async (request) => {
             Accept: "application/json, text/plain, */*",
             Origin: "https://www.sportybet.com",
             Referer: "https://www.sportybet.com/gh/"
-          }
+          },
+          signal: AbortSignal.timeout(20000)
         }
       );
 
       const httpStatus = response.status;
-      const body = await response.json();
+      const responseText = await response.text();
+
+      let body;
+
+      try {
+        body = JSON.parse(responseText);
+      } catch {
+        return jsonResponse(502, {
+          ok: false,
+          error: "SportyBet returned a non-JSON response.",
+          httpStatus,
+          responsePreview: responseText.slice(0, 1000),
+          batchesCompleted,
+          batches
+        });
+      }
 
       if (!response.ok || body.bizCode !== 10000) {
-        return Response.json({
+        return jsonResponse(502, {
           ok: false,
-          test: "SportyBet Ghana historical Rugby Union results",
-          sport: SPORT_NAME,
-          sportId: SPORT_ID,
-          categoryId: CATEGORY_ID,
+          test: "SportyBet historical-results raw event diagnostic",
+          sport,
           date,
           httpStatus,
           response: body,
@@ -82,7 +168,9 @@ export default async (request) => {
         });
       }
 
-      const tournaments = body?.data?.tournaments || [];
+      const tournaments = Array.isArray(body?.data?.tournaments)
+        ? body.data.tournaments
+        : [];
 
       let eventCount = 0;
       let newUniqueEvents = 0;
@@ -91,11 +179,18 @@ export default async (request) => {
       const sampleEvents = [];
 
       for (const tournament of tournaments) {
-        for (const event of tournament.events || []) {
+        const events = Array.isArray(tournament.events)
+          ? tournament.events
+          : [];
+
+        for (const event of events) {
+          if (!event || typeof event !== "object") continue;
+
           eventCount++;
           totalEventRows++;
 
           const eventId = event.eventId || event.id || null;
+          const gameId = String(event.gameId || "");
 
           if (eventId && seenEventIds.has(eventId)) {
             duplicateEvents++;
@@ -105,21 +200,43 @@ export default async (request) => {
             newUniqueEvents++;
           }
 
+          const sample = {
+            gameId: gameId || null,
+            eventId,
+            homeTeam: event.homeTeamName || null,
+            awayTeam: event.awayTeamName || null,
+            tournament: tournament.name || null,
+            tournamentId: tournament.id || null,
+            kickoff: event.estimateStartTime ?? null,
+            status: event.status ?? null,
+            matchStatus: event.matchStatus ?? null,
+            score: event.regularTimeScore ??
+              event.setScore ??
+              event.gameScore ??
+              null
+          };
+
           if (sampleEvents.length < 10) {
-            sampleEvents.push({
+            sampleEvents.push(sample);
+          }
+
+          if (gameId === referenceGameId) {
+            referenceEventFound = true;
+            referenceEvent = {
+              tournament: {
+                id: tournament.id ?? null,
+                name: tournament.name ?? null
+              },
+              raw: event
+            };
+          }
+
+          if (rawSamples.length < MAX_RAW_SAMPLES) {
+            rawSamples.push({
+              gameId: gameId || null,
               eventId,
-              gameId: event.gameId,
-              homeTeam: event.homeTeamName,
-              awayTeam: event.awayTeamName,
-              tournament: tournament.name,
-              kickoff: event.estimateStartTime,
-              status: event.status,
-              matchStatus: event.matchStatus,
-              score:
-                event.regularTimeScore ??
-                event.setScore ??
-                event.gameScore ??
-                null
+              tournament: tournament.name || null,
+              raw: event
             });
           }
         }
@@ -127,10 +244,10 @@ export default async (request) => {
 
       batchesCompleted++;
 
-      const lastTournament =
-        tournaments[tournaments.length - 1];
-
-      const nextCursor = lastTournament?.id || "";
+      const lastTournament = tournaments[tournaments.length - 1];
+      const nextCursor = lastTournament?.id
+        ? String(lastTournament.id)
+        : "";
 
       batches.push({
         batch: batchNumber,
@@ -151,8 +268,15 @@ export default async (request) => {
         sampleEvents
       });
 
-      if (body?.data?.moreEvents !== true) {
+      if (body?.data?.moreEvents === false) {
+        paginationComplete = true;
         stopReason = "SportyBet says there are no more events.";
+        break;
+      }
+
+      if (body?.data?.moreEvents !== true) {
+        stopReason =
+          "Pagination stopped: moreEvents was missing or invalid.";
         break;
       }
 
@@ -172,31 +296,35 @@ export default async (request) => {
       }
     }
 
-    return Response.json({
+    return jsonResponse(200, {
       ok: true,
-      test: "SportyBet Ghana historical Rugby Union results",
-      sport: SPORT_NAME,
-      sportId: SPORT_ID,
-      categoryId: CATEGORY_ID,
+      test: "SportyBet Ghana historical-results raw event diagnostic",
+      source: "SportyBet Ghana",
+      sport,
+      sportId: config.sportId,
+      categoryId: config.categoryId || null,
       date,
       timezone: "Africa/Accra (UTC+0)",
+      referenceGameId,
+      referenceEventFound,
+      referenceEvent,
       maxBatches: MAX_BATCHES,
       batchesCompleted,
       totalEventRows,
       uniqueEventIds: seenEventIds.size,
       duplicateEventRows,
+      paginationComplete,
       paginationStoppedBecause: stopReason,
+      rawSampleCount: rawSamples.length,
+      rawSamples,
       batches
     });
 
   } catch (error) {
-    return Response.json(
-      {
-        ok: false,
-        test: "SportyBet Ghana historical Rugby Union results",
-        error: error.message
-      },
-      { status: 500 }
-    );
+    return jsonResponse(500, {
+      ok: false,
+      test: "SportyBet historical-results raw event diagnostic",
+      error: error.message || "Unknown error"
+    });
   }
 };
