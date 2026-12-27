@@ -1,4 +1,3 @@
-
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const SPORTYBET_URL =
@@ -515,7 +514,7 @@ const GEOGRAPHIC_SUFFIXES = new Set([
   "town"
 ]);
 
-function competitionIsWomen's(competition) {
+function competitionIsWomens(competition) {
   return /\b(women|woman|female|ladies)\b/.test(
     normalize(competition)
   );
@@ -541,7 +540,7 @@ function removeClubLabels(words) {
 function teamTokens(name, competition) {
   let words = removeClubLabels(normalize(name).split(" "));
 
-  if (competitionIsWomen's(competition)) {
+  if (competitionIsWomens(competition)) {
     words = words.filter(word => !GENDER_WORDS.has(word));
   }
 
