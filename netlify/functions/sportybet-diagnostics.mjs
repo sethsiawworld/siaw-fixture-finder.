@@ -2,8 +2,8 @@
 const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-const SPORT_ID = "sr:sport:21";
-const SPORT_NAME = "Cricket";
+const SPORT_ID = "sr:sport:16";
+const SPORT_NAME = "American Football";
 const MAX_BATCHES = 20;
 const DELAY_MS = 500;
 
@@ -29,8 +29,8 @@ export default async (request) => {
     let stopReason = "Maximum batch limit reached.";
 
     const seenEventIds = new Set();
-    const batches = [];
     const seenCursors = new Set();
+    const batches = [];
 
     for (
       let batchNumber = 1;
@@ -65,7 +65,7 @@ export default async (request) => {
       if (!response.ok || body.bizCode !== 10000) {
         return Response.json({
           ok: false,
-          test: "SportyBet Ghana historical cricket results",
+          test: "SportyBet Ghana historical American Football results",
           sport: SPORT_NAME,
           sportId: SPORT_ID,
           date,
@@ -171,7 +171,7 @@ export default async (request) => {
 
     return Response.json({
       ok: true,
-      test: "SportyBet Ghana historical cricket results",
+      test: "SportyBet Ghana historical American Football results",
       sport: SPORT_NAME,
       sportId: SPORT_ID,
       date,
@@ -189,7 +189,7 @@ export default async (request) => {
     return Response.json(
       {
         ok: false,
-        test: "SportyBet Ghana historical cricket results",
+        test: "SportyBet Ghana historical American Football results",
         error: error.message
       },
       { status: 500 }
