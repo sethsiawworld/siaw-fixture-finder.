@@ -3,15 +3,15 @@ const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
 const SPORT_ID = "sr:sport:12";
-const CATEGORY_ID = "sr:category:83";
-const SPORT_NAME = "Rugby League";
+const CATEGORY_ID = "sr:category:82";
+const SPORT_NAME = "Rugby Union";
 const MAX_BATCHES = 20;
 const DELAY_MS = 500;
 
 export default async (request) => {
   try {
     const url = new URL(request.url);
-    const date = url.searchParams.get("date") || "2026-12-26";
+    const date = url.searchParams.get("date") || "2026-06-26";
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return Response.json(
@@ -67,7 +67,7 @@ export default async (request) => {
       if (!response.ok || body.bizCode !== 10000) {
         return Response.json({
           ok: false,
-          test: "SportyBet Ghana historical Rugby League results",
+          test: "SportyBet Ghana historical Rugby Union results",
           sport: SPORT_NAME,
           sportId: SPORT_ID,
           categoryId: CATEGORY_ID,
@@ -174,7 +174,7 @@ export default async (request) => {
 
     return Response.json({
       ok: true,
-      test: "SportyBet Ghana historical Rugby League results",
+      test: "SportyBet Ghana historical Rugby Union results",
       sport: SPORT_NAME,
       sportId: SPORT_ID,
       categoryId: CATEGORY_ID,
@@ -193,7 +193,7 @@ export default async (request) => {
     return Response.json(
       {
         ok: false,
-        test: "SportyBet Ghana historical Rugby League results",
+        test: "SportyBet Ghana historical Rugby Union results",
         error: error.message
       },
       { status: 500 }
