@@ -1,3 +1,4 @@
+
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const SPORTYBET_URL =
@@ -786,14 +787,40 @@ function compareTeamNames(firstName, secondName, competition) {
 ------------------------------------------------------- */
 
 function sameCompetition(a, b) {
-  if (a.league_id && b.league_id) {
-    return a.league_id === b.league_id;
+  const firstId = String(a.league_id || "").trim();
+  const secondId = String(b.league_id || "").trim();
+
+  const firstLeague = normalize(a.league);
+  const secondLeague = normalize(b.league);
+
+  const firstCountry = normalize(a.country);
+  const secondCountry = normalize(b.country);
+
+  // Matching catalogue competition IDs are sufficient.
+  if (firstId && secondId && firstId === secondId) {
+    return true;
   }
 
-  return Boolean(
-    a.league_normalized &&
-    a.league_normalized === b.league_normalized
-  );
+  // Different IDs do not automatically rule out a match.
+  // The normalized competition names must agree.
+  if (
+    !firstLeague ||
+    !secondLeague ||
+    firstLeague !== secondLeague
+  ) {
+    return false;
+  }
+
+  // If both countries are known, they must agree.
+  if (
+    firstCountry &&
+    secondCountry &&
+    firstCountry !== secondCountry
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 function compareFixtures(fixtures) {
