@@ -32,7 +32,11 @@ export default async (request) => {
     const batches = [];
     const seenCursors = new Set();
 
-    for (let batchNumber = 1; batchNumber <= MAX_BATCHES; batchNumber++) {
+    for (
+      let batchNumber = 1;
+      batchNumber <= MAX_BATCHES;
+      batchNumber++
+    ) {
       const params = new URLSearchParams({
         count: "20",
         lastId: cursor,
@@ -43,14 +47,17 @@ export default async (request) => {
         _t: String(Date.now())
       });
 
-      const response = await fetch(`${ENDPOINT}?${params}`, {
-        method: "GET",
-        headers: {
-          Accept: "application/json, text/plain, */*",
-          Origin: "https://www.sportybet.com",
-          Referer: "https://www.sportybet.com/gh/"
+      const response = await fetch(
+        `${ENDPOINT}?${params}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json, text/plain, */*",
+            Origin: "https://www.sportybet.com",
+            Referer: "https://www.sportybet.com/gh/"
+          }
         }
-      });
+      );
 
       const httpStatus = response.status;
       const body = await response.json();
@@ -73,9 +80,11 @@ export default async (request) => {
       }
 
       const tournaments = body?.data?.tournaments || [];
+
       let eventCount = 0;
       let newUniqueEvents = 0;
       let duplicateEvents = 0;
+
       const sampleEvents = [];
 
       for (const tournament of tournaments) {
@@ -115,7 +124,9 @@ export default async (request) => {
 
       batchesCompleted++;
 
-      const lastTournament = tournaments[tournaments.length - 1];
+      const lastTournament =
+        tournaments[tournaments.length - 1];
+
       const nextCursor = lastTournament?.id || "";
 
       batches.push({
@@ -143,7 +154,8 @@ export default async (request) => {
       }
 
       if (!nextCursor || seenCursors.has(nextCursor)) {
-        stopReason = "Pagination stopped because the cursor was missing or repeated.";
+        stopReason =
+          "Pagination stopped because the cursor was missing or repeated.";
         break;
       }
 
@@ -151,7 +163,9 @@ export default async (request) => {
       cursor = nextCursor;
 
       if (batchNumber < MAX_BATCHES) {
-        await new Promise(resolve => setTimeout(resolve, DELAY_MS));
+        await new Promise(resolve =>
+          setTimeout(resolve, DELAY_MS)
+        );
       }
     }
 
@@ -170,6 +184,7 @@ export default async (request) => {
       paginationStoppedBecause: stopReason,
       batches
     });
+
   } catch (error) {
     return Response.json(
       {
