@@ -470,6 +470,16 @@ input[type="date"] {
 
 .report strong {color:#344e6c}
 
+.report pre {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+  font-size:10px;
+  line-height:1.6;
+  margin:7px 0 0;
+  color:#344e6c;
+}
+
 .error-item {
   color:#a52d3a;
   font-size:10px;
@@ -1009,46 +1019,149 @@ function renderResults(data) {
 
   const historyEnabled =
     data.history_enabled === true ? "Yes" :
-    data.history_enabled === false ? "No" : "Not reported";
+    data.history_enabled === false ? "No" :
+    "Not reported";
 
   const historyStatus =
     data.history_status || "Not reported";
 
-  const historyCount =
-    data.history_fixtures_found ?? "Not reported";
+  const archiveCount =
+    data.historical_archive_fixture_count ??
+    data.historical_archive_valid_fixtures_for_date ??
+    data.history_fixtures_found ??
+    "Not reported";
 
   const historyAvailable =
     data.history_date_available === true ? "Yes" :
     data.history_date_available === false ? "No" :
     "Not reported";
 
-  const historyLastUpdated =
-    formatArchiveTime(data.history_last_updated);
+  const archiveUpdated =
+    data.historical_archive_last_updated ??
+    data.history_last_updated ??
+    null;
 
-  const historyWindow =
-    data.history_window || "Not reported";
+  const historyLastUpdated =
+    formatArchiveTime(archiveUpdated);
+
+  const windowData = data.history_window;
+
+  let historyWindow = "Not reported";
+
+  if(windowData && typeof windowData === "object") {
+    historyWindow = [
+      windowData.earliest
+        ? `Earliest: ${windowData.earliest}`
+        : null,
+      windowData.latest
+        ? `Latest: ${windowData.latest}`
+        : null,
+      windowData.today
+        ? `Today: ${windowData.today}`
+        : null
+    ].filter(Boolean).join(" · ") || "Window details unavailable";
+  } else if(windowData) {
+    historyWindow = String(windowData);
+  }
 
   const dataSource =
     data.fixture_data_source || "Not reported";
 
+  const referenceDiagnostics =
+    data.reference_game_diagnostics;
+
+  const referenceCandidates =
+    data.reference_game_name_candidates;
+
+  function diagnosticDisplay(value) {
+    if(value === undefined || value === null) {
+      return "Not supplied by the backend.";
+    }
+
+    if(typeof value === "string") {
+      return escapeHTML(value);
+    }
+
+    try {
+      return escapeHTML(JSON.stringify(value,null,2));
+    } catch {
+      return "Diagnostic data could not be displayed.";
+    }
+  }
+
   report.innerHTML = `
-    <strong>Source:</strong> ${escapeHTML(data.source || "SportyBet Ghana")}<br>
-    <strong>Date:</strong> ${escapeHTML(data.date)}<br>
-    <strong>Sports:</strong> ${escapeHTML((data.selected_sports || []).map(sportName).join(", "))}<br>
-    <strong>Catalogue pages loaded:</strong> ${escapeHTML(data.pages_loaded)}<br>
-    <strong>Catalogue events received:</strong> ${escapeHTML(data.catalogue_events_received)}<br>
-    <strong>Pagination complete:</strong> ${data.pagination_complete ? "Yes" : "No"}<br>
-    <strong>Virtual events excluded:</strong> ${escapeHTML(data.virtual_events_excluded)}<br>
-    <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count)}<br>
+    <strong>Source:</strong>
+    ${escapeHTML(data.source || "SportyBet Ghana")}<br>
+
+    <strong>Date:</strong>
+    ${escapeHTML(data.date)}<br>
+
+    <strong>Sports:</strong>
+    ${escapeHTML((data.selected_sports || []).map(sportName).join(", "))}<br>
+
+    <strong>Catalogue pages loaded:</strong>
+    ${escapeHTML(data.pages_loaded)}<br>
+
+    <strong>Catalogue events received:</strong>
+    ${escapeHTML(data.catalogue_events_received)}<br>
+
+    <strong>Pagination complete:</strong>
+    ${data.pagination_complete ? "Yes" : "No"}<br>
+
+    <strong>Virtual events excluded:</strong>
+    ${escapeHTML(data.virtual_events_excluded)}<br>
+
+    <strong>Simulated fixtures separated:</strong>
+    ${escapeHTML(data.simulated_fixture_count)}<br>
+
     <br>
     <strong>FIXTURE ARCHIVE</strong><br>
-    <strong>Archive enabled:</strong> ${escapeHTML(historyEnabled)}<br>
-    <strong>Archive status:</strong> ${escapeHTML(historyStatus)}<br>
-    <strong>Archived fixtures for this date:</strong> ${escapeHTML(historyCount)}<br>
-    <strong>Historical date available:</strong> ${escapeHTML(historyAvailable)}<br>
-    <strong>Last archive update:</strong> ${escapeHTML(historyLastUpdated)}<br>
-    <strong>Archive window:</strong> ${escapeHTML(historyWindow)}<br>
-    <strong>Fixture data source:</strong> ${escapeHTML(dataSource)}
+
+    <strong>Archive enabled:</strong>
+    ${escapeHTML(historyEnabled)}<br>
+
+    <strong>Archive status:</strong>
+    ${escapeHTML(historyStatus)}<br>
+
+    <strong>Archived fixtures for this date:</strong>
+    ${escapeHTML(archiveCount)}<br>
+
+    <strong>Historical date available:</strong>
+    ${escapeHTML(historyAvailable)}<br>
+
+    <strong>Last archive update:</strong>
+    ${escapeHTML(historyLastUpdated)}<br>
+
+    <strong>Archive window:</strong>
+    ${escapeHTML(historyWindow)}<br>
+
+    <strong>Fixture data source:</strong>
+    ${escapeHTML(dataSource)}<br>
+
+    <br>
+    <strong>REFERENCE GAME ID DIAGNOSTICS</strong>
+
+    <div style="
+      margin-top:8px;
+      padding:9px;
+      background:#f6f8fb;
+      border-radius:7px;
+      overflow-wrap:anywhere;
+    ">
+      <strong>Reference Game IDs and source checks:</strong>
+      <pre>${diagnosticDisplay(referenceDiagnostics)}</pre>
+    </div>
+
+    <div style="
+      margin-top:8px;
+      padding:9px;
+      background:#f6f8fb;
+      border-radius:7px;
+      overflow-wrap:anywhere;
+    ">
+      <strong>Reference game name candidates:</strong>
+      <pre>${diagnosticDisplay(referenceCandidates)}</pre>
+    </div>
   `;
 
   renderPairs(
