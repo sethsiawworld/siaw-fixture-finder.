@@ -2,8 +2,8 @@
 const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-const SPORT_ID = "sr:sport:16";
-const SPORT_NAME = "American Football";
+const SPORT_ID = "sr:sport:12";
+const SPORT_NAME = "Rugby";
 const MAX_BATCHES = 20;
 const DELAY_MS = 500;
 
@@ -65,7 +65,7 @@ export default async (request) => {
       if (!response.ok || body.bizCode !== 10000) {
         return Response.json({
           ok: false,
-          test: "SportyBet Ghana historical American Football results",
+          test: "SportyBet Ghana historical Rugby results",
           sport: SPORT_NAME,
           sportId: SPORT_ID,
           date,
@@ -102,7 +102,7 @@ export default async (request) => {
             newUniqueEvents++;
           }
 
-          if (sampleEvents.length < 5) {
+          if (sampleEvents.length < 10) {
             sampleEvents.push({
               eventId,
               gameId: event.gameId,
@@ -171,7 +171,7 @@ export default async (request) => {
 
     return Response.json({
       ok: true,
-      test: "SportyBet Ghana historical American Football results",
+      test: "SportyBet Ghana historical Rugby results",
       sport: SPORT_NAME,
       sportId: SPORT_ID,
       date,
@@ -189,7 +189,7 @@ export default async (request) => {
     return Response.json(
       {
         ok: false,
-        test: "SportyBet Ghana historical American Football results",
+        test: "SportyBet Ghana historical Rugby results",
         error: error.message
       },
       { status: 500 }
