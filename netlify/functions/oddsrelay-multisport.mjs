@@ -1,4 +1,3 @@
-
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const SPORTYBET_URL =
@@ -1372,6 +1371,8 @@ function sameCompetition(a, b) {
 
 function diagnosticFixture(fixture) {
   return {
+    sport: fixture.sport || null,
+    gameId: fixture.gameId || null,
     home: fixture.home,
     away: fixture.away,
     league: fixture.league,
@@ -1680,6 +1681,308 @@ function compareFixtures(fixtures) {
 }
 
 /* -------------------------------------------------------
+   REFERENCE GAME DIAGNOSTICS
+------------------------------------------------------- */
+
+/*
+ * These are the two specific SportyBet basketball listings
+ * supplied for investigation.
+ *
+ * This diagnostic does not affect fixture matching.
+ * It checks whether the Game IDs exist in the combined
+ * records and searches for likely name candidates if not.
+ */
+
+function inspectReferenceGames(fixtures) {
+  const references = [
+    {
+      gameId: "37241",
+      home: "Al Khewaildia",
+      away: "Modar"
+    },
+    {
+      gameId: "16520",
+      home: "AL Khowaidliyah",
+      away: "Muhdar"
+    }
+  ];
+
+  const referenceDate = "2026-12-24";
+  const referenceSport = "basketball";
+
+  const referenceResults = references.map(reference => {
+    const idMatches = fixtures.filter(
+      fixture =>
+        String(fixture.gameId || "") === reference.gameId
+    );
+
+    const nameCandidates = fixtures
+      .filter(fixture => {
+        if (fixture.sport !== referenceSport) return false;
+        if (fixture.date !== referenceDate) return false;
+
+        const home = compareTeamNames(
+          reference.home,
+          fixture.home,
+          fixture.league
+        );
+
+        const away = compareTeamNames(
+          reference.away,
+          fixture.away,
+          fixture.league
+        );
+
+        return (
+          home.score >= 0.60 &&
+          away.score >= 0.60
+        );
+      })
+      .map(fixture => {
+        const home = compareTeamNames(
+          reference.home,
+          fixture.home,
+          fixture.league
+        );
+
+        const away = compareTeamNames(
+          reference.away,
+          fixture.away,
+          fixture.league
+        );
+
+        return {
+          fixture: diagnosticFixture(fixture),
+          homeSimilarity: `${Math.round(home.score * 100)}%`,
+          awaySimilarity: `${Math.round(away.score * 100)}%`,
+          averageSimilarity:
+            `${Math.round(((home.score + away.score) / 2) * 100)}%`,
+          homeMatchMethod: home.method,
+          awayMatchMethod: away.method
+        };
+      })
+      .sort((a, b) => {
+        const scoreA =
+          Number.parseFloat(a.averageSimilarity) || 0;
+
+        const scoreB =
+          Number.parseFloat(b.averageSimilarity) || 0;
+
+        return scoreB - scoreA;
+      })
+      .slice(0, 20);
+
+    return {
+      requestedGameId: reference.gameId,
+      expectedHome: reference.home,
+      expectedAway: reference.away,
+      expectedSport: referenceSport,
+      expectedDate: referenceDate,
+
+      gameIdFound: idMatches.length > 0,
+
+      gameIdRecordCount: idMatches.length,
+
+      gameIdRecords: idMatches.map(diagnosticFixture),
+
+      nameCandidateCount: nameCandidates.length,
+
+      nameCandidates
+    };
+  });
+
+  /*
+   * Compare the strongest name candidates from the two
+   * reference listings, even if their Game IDs are absent.
+   *
+   * This is diagnostic only. It does not create matches.
+   */
+
+  const firstCandidates =
+    referenceResults[0].nameCandidates;
+
+  const secondCandidates =
+    referenceResults[1].nameCandidates;
+
+  const nameCandidatePairChecks = [];
+
+  for (const firstCandidate of firstCandidates) {
+    for (const secondCandidate of secondCandidates) {
+      const first = fixtures.find(
+        fixture =>
+          String(fixture.eventId) ===
+          String(firstCandidate.fixture.eventId)
+      );
+
+      const second = fixtures.find(
+        fixture =>
+          String(fixture.eventId) ===
+          String(secondCandidate.fixture.eventId)
+      );
+
+      if (!first || !second) continue;
+
+      if (first.eventId === second.eventId) continue;
+
+      const home = compareTeamNames(
+        first.home,
+        second.home,
+        first.league
+      );
+
+      const away = compareTeamNames(
+        first.away,
+        second.away,
+        first.league
+      );
+
+      const averageScore =
+        (home.score + away.score) / 2;
+
+      nameCandidatePairChecks.push({
+        first: diagnosticFixture(first),
+        second: diagnosticFixture(second),
+
+        sameSport:
+          first.sport === second.sport,
+
+        sameDate:
+          first.date === second.date,
+
+        exactKickoff:
+          first.kickoff === second.kickoff,
+
+        sameCompetition:
+          sameCompetition(first, second),
+
+        homeSimilarity:
+          `${Math.round(home.score * 100)}%`,
+
+        awaySimilarity:
+          `${Math.round(away.score * 100)}%`,
+
+        averageSimilarity:
+          `${Math.round(averageScore * 100)}%`,
+
+        passesExistingMinimum:
+          Math.min(home.score, away.score) >= 0.78 &&
+          averageScore >= 0.84,
+
+        reachesPotentialThreshold:
+          Math.min(home.score, away.score) >= 0.90 &&
+          averageScore >= 0.92,
+
+        homeMatchMethod: home.method,
+        awayMatchMethod: away.method
+      });
+    }
+  }
+
+  nameCandidatePairChecks.sort((a, b) => {
+    const scoreA =
+      Number.parseFloat(a.averageSimilarity) || 0;
+
+    const scoreB =
+      Number.parseFloat(b.averageSimilarity) || 0;
+
+    return scoreB - scoreA;
+  });
+
+  const pairChecks = [];
+
+  const firstIdRecords =
+    referenceResults[0].gameIdRecords;
+
+  const secondIdRecords =
+    referenceResults[1].gameIdRecords;
+
+  for (const firstRecord of firstIdRecords) {
+    for (const secondRecord of secondIdRecords) {
+      const first = fixtures.find(
+        fixture =>
+          String(fixture.eventId) ===
+          String(firstRecord.eventId)
+      );
+
+      const second = fixtures.find(
+        fixture =>
+          String(fixture.eventId) ===
+          String(secondRecord.eventId)
+      );
+
+      if (!first || !second) continue;
+
+      const home = compareTeamNames(
+        first.home,
+        second.home,
+        first.league
+      );
+
+      const away = compareTeamNames(
+        first.away,
+        second.away,
+        first.league
+      );
+
+      const averageScore =
+        (home.score + away.score) / 2;
+
+      pairChecks.push({
+        first: diagnosticFixture(first),
+        second: diagnosticFixture(second),
+
+        sameSport:
+          first.sport === second.sport,
+
+        sameDate:
+          first.date === second.date,
+
+        exactKickoff:
+          first.kickoff === second.kickoff,
+
+        sameCompetition:
+          sameCompetition(first, second),
+
+        homeSimilarity:
+          `${Math.round(home.score * 100)}%`,
+
+        awaySimilarity:
+          `${Math.round(away.score * 100)}%`,
+
+        averageSimilarity:
+          `${Math.round(averageScore * 100)}%`,
+
+        passesExistingMinimum:
+          Math.min(home.score, away.score) >= 0.78 &&
+          averageScore >= 0.84,
+
+        reachesPotentialThreshold:
+          Math.min(home.score, away.score) >= 0.90 &&
+          averageScore >= 0.92,
+
+        homeMatchMethod: home.method,
+        awayMatchMethod: away.method
+      });
+    }
+  }
+
+  return {
+    description:
+      "Diagnostic investigation of the two user-supplied SportyBet basketball listings. These checks do not change scanner matching results.",
+
+    referenceDate,
+    referenceSport,
+
+    references: referenceResults,
+
+    gameIdPairChecks: pairChecks,
+
+    nameCandidatePairChecks:
+      nameCandidatePairChecks.slice(0, 20)
+  };
+}
+
+/* -------------------------------------------------------
    RESPONSE HELPERS
 ------------------------------------------------------- */
 
@@ -1976,6 +2279,15 @@ export const handler = async event => {
     const comparisons = compareFixtures(sortedReal);
 
     /* -----------------------------------------------
+       REFERENCE GAME DIAGNOSTICS
+    ----------------------------------------------- */
+
+    stage = "checking reference Game IDs";
+
+    const referenceGameDiagnostics =
+      inspectReferenceGames(uniqueDateEvents);
+
+    /* -----------------------------------------------
        SORT COMPARISON RESULTS BY KICKOFF
     ----------------------------------------------- */
 
@@ -2190,6 +2502,13 @@ export const handler = async event => {
       ------------------------------------------- */
 
       comparison_diagnostics: comparisons.diagnostics,
+
+      /* -------------------------------------------
+         REFERENCE GAME DIAGNOSTICS
+      ------------------------------------------- */
+
+      reference_game_diagnostics:
+        referenceGameDiagnostics,
 
       /* -------------------------------------------
          ROLLING HISTORY STATUS
