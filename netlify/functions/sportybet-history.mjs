@@ -1,4 +1,3 @@
-
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const ENDPOINT =
@@ -15,31 +14,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_TIMESTAMP = Date.UTC(2000, 0, 1);
 const MAX_TIMESTAMP = Date.UTC(2100, 0, 1);
 
+const REFERENCE_DATE = "2026-12-24";
+const REFERENCE_SPORT = "basketball";
+
+const REFERENCE_GAMES = [
+  { gameId: "37241", expectedHome: "Al Khewaildia", expectedAway: "Modar" },
+  { gameId: "16520", expectedHome: "AL Khowaidliyah", expectedAway: "Muhdar" }
+];
+
 const SPORTS = {
-  football: {
-    name: "Football",
-    sportId: "sr:sport:1"
-  },
-  basketball: {
-    name: "Basketball",
-    sportId: "sr:sport:2"
-  },
-  american_football: {
-    name: "American Football",
-    sportId: "sr:sport:16"
-  },
-  baseball: {
-    name: "Baseball",
-    sportId: "sr:sport:3"
-  },
-  cricket: {
-    name: "Cricket",
-    sportId: "sr:sport:21"
-  },
-  ice_hockey: {
-    name: "Ice Hockey",
-    sportId: "sr:sport:4"
-  },
+  football: { name: "Football", sportId: "sr:sport:1" },
+  basketball: { name: "Basketball", sportId: "sr:sport:2" },
+  american_football: { name: "American Football", sportId: "sr:sport:16" },
+  baseball: { name: "Baseball", sportId: "sr:sport:3" },
+  cricket: { name: "Cricket", sportId: "sr:sport:21" },
+  ice_hockey: { name: "Ice Hockey", sportId: "sr:sport:4" },
   rugby_league: {
     name: "Rugby League",
     sportId: "sr:sport:12",
@@ -50,14 +39,10 @@ const SPORTS = {
     sportId: "sr:sport:12",
     categoryId: "sr:category:82"
   },
-  tennis: {
-    name: "Tennis",
-    sportId: "sr:sport:5"
-  }
+  tennis: { name: "Tennis", sportId: "sr:sport:5" }
 };
 
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function jsonResponse(statusCode, body) {
   return {
@@ -71,9 +56,7 @@ function jsonResponse(statusCode, body) {
 }
 
 function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false;
-  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
 
   const date = new Date(`${value}T00:00:00.000Z`);
 
@@ -84,50 +67,27 @@ function validDate(value) {
 }
 
 function getDayBounds(date) {
-  const start = Date.parse(`${date}T00:00:00.000Z`);
+  const startTime = Date.parse(`${date}T00:00:00.000Z`);
 
   return {
-    startTime: start,
-    endTime: start + DAY_MS - 1
+    startTime,
+    endTime: startTime + DAY_MS - 1
   };
 }
 
-function isCompleted(event) {
-  const status = Number(event?.status);
-
-  const matchStatus = String(
-    event?.matchStatus || ""
-  ).trim().toLowerCase();
-
-  return status === 4 || matchStatus === "ended";
-}
-
-/**
- * Converts supported SportyBet timestamp formats to milliseconds.
- * Numeric timestamps below 1 trillion are treated as seconds.
- */
 function normalizeTimestamp(value) {
-  if (
-    value === null ||
-    value === undefined ||
-    value === ""
-  ) {
+  if (value === null || value === undefined || value === "") {
     return null;
   }
 
   let timestamp = Number(value);
 
   if (!Number.isFinite(timestamp)) {
-    const parsed = Date.parse(String(value));
+    timestamp = Date.parse(String(value));
 
-    if (!Number.isFinite(parsed)) {
-      return null;
-    }
-
-    timestamp = parsed;
+    if (!Number.isFinite(timestamp)) return null;
   }
 
-  // Convert Unix seconds to milliseconds.
   if (Math.abs(timestamp) < 1e12) {
     timestamp *= 1000;
   }
@@ -152,33 +112,29 @@ function getEventKickoff(event) {
   ];
 
   for (const [field, value] of candidates) {
-    const timestamp = normalizeTimestamp(value);
+    const kickoff = normalizeTimestamp(value);
 
-    if (timestamp !== null) {
-      return {
-        kickoff: timestamp,
-        kickoffField: field
-      };
+    if (kickoff !== null) {
+      return { kickoff, kickoffField: field };
     }
   }
 
-  return {
-    kickoff: null,
-    kickoffField: null
-  };
+  return { kickoff: null, kickoffField: null };
 }
 
-function normalizeHistoricalEvent(
-  event,
-  sportKey,
-  config,
-  tournament
-) {
+function isCompleted(event) {
+  const status = Number(event?.status);
+  const matchStatus = String(event?.matchStatus || "")
+    .trim()
+    .toLowerCase();
+
+  return status === 4 || matchStatus === "ended";
+}
+
+function normalizeHistoricalEvent(event, sportKey, config, tournament) {
   const eventId = String(event?.eventId || "").trim();
 
-  if (!eventId) {
-    return null;
-  }
+  if (!eventId) return null;
 
   const home = String(event?.homeTeamName || "").trim();
   const away = String(event?.awayTeamName || "").trim();
@@ -191,6 +147,17 @@ function normalizeHistoricalEvent(
       ? new Date(kickoff).toISOString().slice(0, 10)
       : null;
 
+  const tournamentData =
+    event?.tournament && typeof event.tournament === "object"
+      ? event.tournament
+      : {};
+
+  const countryData =
+    tournament?.country ||
+    tournamentData?.country ||
+    event?.country ||
+    {};
+
   return {
     eventId,
     gameId: String(event?.gameId || ""),
@@ -201,13 +168,19 @@ function normalizeHistoricalEvent(
 
     competition: String(
       tournament?.name ||
-      event?.tournament?.name ||
+      tournamentData?.name ||
       ""
     ),
 
     tournamentId: String(
       tournament?.id ||
-      event?.tournament?.id ||
+      tournamentData?.id ||
+      ""
+    ),
+
+    country: String(
+      countryData?.name ||
+      (typeof countryData === "string" ? countryData : "") ||
       ""
     ),
 
@@ -227,7 +200,6 @@ function normalizeHistoricalEvent(
 
     homeScore: event?.homeScore ?? null,
     awayScore: event?.awayScore ?? null,
-
     regularTimeScore: event?.regularTimeScore ?? null,
     setScore: event?.setScore ?? null,
     gameScore: event?.gameScore ?? null,
@@ -284,6 +256,57 @@ function inspectHistoricalRecord(record, date, diagnostics) {
   }
 }
 
+function referenceDiagnosticRecord(event, tournament, sportKey) {
+  const gameId = String(event?.gameId || "").trim();
+
+  const reference = REFERENCE_GAMES.find(
+    item => item.gameId === gameId
+  );
+
+  if (!reference) return null;
+
+  const kickoffData = getEventKickoff(event);
+  const kickoff = kickoffData.kickoff;
+
+  const tournamentData =
+    event?.tournament && typeof event.tournament === "object"
+      ? event.tournament
+      : {};
+
+  return {
+    requestedGameId: reference.gameId,
+    expectedHome: reference.expectedHome,
+    expectedAway: reference.expectedAway,
+
+    receivedGameId: gameId,
+    eventId: String(event?.eventId || ""),
+    sport: sportKey,
+
+    home: String(event?.homeTeamName || ""),
+    away: String(event?.awayTeamName || ""),
+
+    competition: String(
+      tournament?.name ||
+      tournamentData?.name ||
+      ""
+    ),
+
+    tournamentId: String(
+      tournament?.id ||
+      tournamentData?.id ||
+      ""
+    ),
+
+    kickoff,
+    kickoffDate:
+      kickoff !== null
+        ? new Date(kickoff).toISOString().slice(0, 10)
+        : null,
+
+    kickoffField: kickoffData.kickoffField
+  };
+}
+
 async function fetchBatch(config, date, cursor) {
   const bounds = getDayBounds(date);
 
@@ -306,9 +329,9 @@ async function fetchBatch(config, date, cursor) {
     {
       method: "GET",
       headers: {
-        "Accept": "application/json, text/plain, */*",
-        "Origin": "https://www.sportybet.com",
-        "Referer": "https://www.sportybet.com/gh/"
+        Accept: "application/json, text/plain, */*",
+        Origin: "https://www.sportybet.com",
+        Referer: "https://www.sportybet.com/gh/"
       },
       signal: AbortSignal.timeout(15000)
     }
@@ -327,9 +350,7 @@ async function fetchBatch(config, date, cursor) {
   }
 
   if (!response.ok) {
-    throw new Error(
-      `${config.name}: HTTP ${response.status}.`
-    );
+    throw new Error(`${config.name}: HTTP ${response.status}.`);
   }
 
   if (Number(result?.bizCode) !== 10000) {
@@ -341,9 +362,7 @@ async function fetchBatch(config, date, cursor) {
       );
     }
 
-    throw new Error(
-      `${config.name}: SportyBet error ${code}.`
-    );
+    throw new Error(`${config.name}: SportyBet error ${code}.`);
   }
 
   return result?.data || {};
@@ -355,6 +374,7 @@ async function fetchSportHistory(sportKey, date) {
   const eventsById = new Map();
   const batches = [];
   const diagnostics = createDiagnostics();
+  const referenceRowsReceived = [];
 
   let cursor = "";
   let batchesCompleted = 0;
@@ -367,9 +387,7 @@ async function fetchSportHistory(sportKey, date) {
     batchNumber <= MAX_BATCHES;
     batchNumber++
   ) {
-    if (batchNumber > 1) {
-      await sleep(DELAY_MS);
-    }
+    if (batchNumber > 1) await sleep(DELAY_MS);
 
     const data = await fetchBatch(config, date, cursor);
 
@@ -390,6 +408,16 @@ async function fetchSportHistory(sportKey, date) {
       for (const event of tournamentEvents) {
         eventRows++;
         diagnostics.eventRowsReceived++;
+
+        const referenceRow = referenceDiagnosticRecord(
+          event,
+          tournament,
+          sportKey
+        );
+
+        if (referenceRow) {
+          referenceRowsReceived.push(referenceRow);
+        }
 
         const normalized = normalizeHistoricalEvent(
           event,
@@ -415,7 +443,6 @@ async function fetchSportHistory(sportKey, date) {
           duplicates++;
         }
 
-        // The latest copy of an event ID replaces an older copy.
         eventsById.set(normalized.eventId, normalized);
       }
     }
@@ -423,9 +450,7 @@ async function fetchSportHistory(sportKey, date) {
     const lastTournament =
       tournaments[tournaments.length - 1];
 
-    const nextCursor = String(
-      lastTournament?.id || ""
-    );
+    const nextCursor = String(lastTournament?.id || "");
 
     batches.push({
       batch: batchNumber,
@@ -457,12 +482,50 @@ async function fetchSportHistory(sportKey, date) {
     );
   }
 
+  const events = Array.from(eventsById.values());
+
+  const referenceGameDiagnostics = REFERENCE_GAMES.map(reference => {
+    const rawRows = referenceRowsReceived.filter(
+      row => row.requestedGameId === reference.gameId
+    );
+
+    const normalizedRows = events.filter(
+      row => String(row.gameId || "") === reference.gameId
+    );
+
+    return {
+      requestedGameId: reference.gameId,
+      expectedHome: reference.expectedHome,
+      expectedAway: reference.expectedAway,
+
+      rawRowsReceived: rawRows.length,
+      normalizedRowsRetained: normalizedRows.length,
+
+      foundInRawResponse: rawRows.length > 0,
+      foundAfterNormalization: normalizedRows.length > 0,
+
+      rawRows,
+      normalizedRows: normalizedRows.map(row => ({
+        gameId: row.gameId,
+        eventId: row.eventId,
+        home: row.home,
+        away: row.away,
+        competition: row.competition,
+        tournamentId: row.tournamentId,
+        country: row.country,
+        kickoff: row.kickoff,
+        kickoffDate: row.kickoffDate
+      }))
+    };
+  });
+
   return {
     sport: sportKey,
     sportName: config.name,
     sportId: config.sportId,
     categoryId: config.categoryId || null,
     date,
+
     batchesCompleted,
     paginationComplete,
 
@@ -475,8 +538,9 @@ async function fetchSportHistory(sportKey, date) {
     ),
 
     diagnostics,
+    referenceGameDiagnostics,
     batches,
-    events: Array.from(eventsById.values())
+    events
   };
 }
 
@@ -486,9 +550,7 @@ async function saveSportArchive(store, result) {
   let previous = null;
 
   try {
-    previous = await store.get(key, {
-      type: "json"
-    });
+    previous = await store.get(key, { type: "json" });
   } catch {
     previous = null;
   }
@@ -508,6 +570,32 @@ async function saveSportArchive(store, result) {
   }
 
   const savedAt = Date.now();
+  const events = Array.from(merged.values());
+
+  const referenceGameDiagnostics = REFERENCE_GAMES.map(reference => {
+    const matches = events.filter(
+      event => String(event?.gameId || "") === reference.gameId
+    );
+
+    return {
+      requestedGameId: reference.gameId,
+      expectedHome: reference.expectedHome,
+      expectedAway: reference.expectedAway,
+      foundInSavedArchive: matches.length > 0,
+      savedRecordCount: matches.length,
+      records: matches.map(event => ({
+        gameId: event.gameId,
+        eventId: event.eventId,
+        home: event.home,
+        away: event.away,
+        competition: event.competition,
+        tournamentId: event.tournamentId,
+        country: event.country,
+        kickoff: event.kickoff,
+        kickoffDate: event.kickoffDate
+      }))
+    };
+  });
 
   const record = {
     date: result.date,
@@ -520,10 +608,11 @@ async function saveSportArchive(store, result) {
     savedAtISO: new Date(savedAt).toISOString(),
 
     paginationComplete: true,
-    totalUniqueEvents: merged.size,
+    totalUniqueEvents: events.length,
 
     diagnostics: result.diagnostics,
-    events: Array.from(merged.values())
+    referenceGameDiagnostics,
+    events
   };
 
   await store.setJSON(key, record);
@@ -531,7 +620,8 @@ async function saveSportArchive(store, result) {
   return {
     key,
     savedEvents: record.totalUniqueEvents,
-    savedAtISO: record.savedAtISO
+    savedAtISO: record.savedAtISO,
+    referenceGameDiagnostics
   };
 }
 
@@ -547,7 +637,6 @@ export const handler = async event => {
 
   try {
     const params = event.queryStringParameters || {};
-
     const date = String(params.date || "");
 
     if (!validDate(date)) {
@@ -562,10 +651,9 @@ export const handler = async event => {
       .map(value => value.trim())
       .filter(Boolean);
 
-    const selectedSports =
-      requested.includes("all")
-        ? Object.keys(SPORTS)
-        : requested;
+    const selectedSports = requested.includes("all")
+      ? Object.keys(SPORTS)
+      : [...new Set(requested)];
 
     const invalidSports = selectedSports.filter(
       sport => !Object.hasOwn(SPORTS, sport)
@@ -587,11 +675,10 @@ export const handler = async event => {
     const results = [];
     const errors = [];
 
-    // Fetch sequentially to reduce pressure on SportyBet.
+    // Sequential requests reduce pressure on SportyBet.
     for (const sport of selectedSports) {
       try {
         const result = await fetchSportHistory(sport, date);
-
         const saved = await saveSportArchive(store, result);
 
         results.push({
@@ -599,15 +686,22 @@ export const handler = async event => {
           sportName: result.sportName,
           batchesCompleted: result.batchesCompleted,
           paginationComplete: result.paginationComplete,
+
           totalEventRows: result.totalEventRows,
           uniqueEventIds: result.uniqueEventIds,
           duplicateEventRows: result.duplicateEventRows,
           savedEvents: saved.savedEvents,
+
           savedAtISO: saved.savedAtISO,
           storageKey: saved.key,
-          diagnostics: result.diagnostics
-        });
 
+          diagnostics: result.diagnostics,
+
+          referenceGameDiagnostics: {
+            fetched: result.referenceGameDiagnostics,
+            saved: saved.referenceGameDiagnostics
+          }
+        });
       } catch (error) {
         errors.push({
           sport,
@@ -619,23 +713,23 @@ export const handler = async event => {
     const successful = results.length;
     const failed = errors.length;
 
-    return jsonResponse(
-      failed > 0 ? 207 : 200,
-      {
-        ok: failed === 0,
-        source: "SportyBet Ghana historical results",
-        date,
-        timezone: "Africa/Accra (UTC+0)",
-        requestedSports: selectedSports,
-        successfulSports: successful,
-        failedSports: failed,
-        archiveStore: STORE_NAME,
-        results,
-        errors,
-        processingTimeMs: Date.now() - startedAt
-      }
-    );
+    return jsonResponse(failed > 0 ? 207 : 200, {
+      ok: failed === 0,
 
+      source: "SportyBet Ghana historical results",
+      date,
+      timezone: "Africa/Accra (UTC+0)",
+
+      requestedSports: selectedSports,
+      successfulSports: successful,
+      failedSports: failed,
+
+      archiveStore: STORE_NAME,
+      results,
+      errors,
+
+      processingTimeMs: Date.now() - startedAt
+    });
   } catch (error) {
     console.error(
       "SportyBet historical archive error:",
