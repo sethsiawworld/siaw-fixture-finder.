@@ -14,7 +14,11 @@ const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
 
 const CACHE_KEY = "sportybet-ghana-catalogue-v3";
 const COOLDOWN_KEY = "sportybet-ghana-cooldown-v1";
+const HISTORY_KEY = "sportybet-ghana-history-v1";
 const STORE_NAME = "siaw-fixture-finder-cache";
+
+const HISTORY_DAYS_PAST = 7;
+const HISTORY_DAYS_FUTURE = 7;
 
 const SPORT_NAMES = {
   football: "Football",
@@ -204,6 +208,10 @@ function uniqueByEventId(events) {
   };
 }
 
+/* -------------------------------------------------------
+   SPORTYBET CATALOGUE
+------------------------------------------------------- */
+
 async function fetchPage(pageNum) {
   const response = await fetch(SPORTYBET_URL, {
     method: "POST",
@@ -317,6 +325,10 @@ async function fetchCatalogue() {
     paginationComplete
   };
 }
+
+/* -------------------------------------------------------
+   CATALOGUE CACHE AND RATE LIMITING
+------------------------------------------------------- */
 
 async function readSavedCatalogue(store) {
   try {
@@ -464,6 +476,161 @@ async function loadCatalogue() {
   })();
 
   return await cataloguePromise;
+}
+
+/* -------------------------------------------------------
+   ROLLING HISTORICAL FIXTURE ARCHIVE
+------------------------------------------------------- */
+
+function shiftDate(dateString, days) {
+  const date = new Date(`${dateString}T00:00:00.000Z`);
+
+  date.setUTCDate(date.getUTCDate() + days);
+
+  return date.toISOString().slice(0, 10);
+}
+
+function getHistoryDateRange() {
+  // Ghana uses UTC+0, so UTC calendar dates match Ghana dates.
+  const today = new Date().toISOString().slice(0, 10);
+
+  return {
+    today,
+    earliest: shiftDate(today, -HISTORY_DAYS_PAST),
+    latest: shiftDate(today, HISTORY_DAYS_FUTURE)
+  };
+}
+
+function isWithinHistoryWindow(date, range) {
+  return (
+    typeof date === "string" &&
+    date >= range.earliest &&
+    date <= range.latest
+  );
+}
+
+async function readHistory(store) {
+  try {
+    const history = await store.get(HISTORY_KEY, {
+      type: "json"
+    });
+
+    if (
+      history &&
+      typeof history === "object" &&
+      history.dates &&
+      typeof history.dates === "object"
+    ) {
+      return history;
+    }
+
+    return {
+      savedAt: 0,
+      dates: {}
+    };
+  } catch {
+    return {
+      savedAt: 0,
+      dates: {}
+    };
+  }
+}
+
+async function updateHistory(store, observedEvents) {
+  const range = getHistoryDateRange();
+  const history = await readHistory(store);
+
+  const dates = history.dates || {};
+
+  // Remove dates outside the rolling 15-calendar-day window.
+  for (const date of Object.keys(dates)) {
+    if (!isWithinHistoryWindow(date, range)) {
+      delete dates[date];
+    }
+  }
+
+  // Save every observed fixture under its actual kickoff date.
+  for (const fixture of observedEvents) {
+    if (!fixture?.date || !fixture?.eventId) continue;
+
+    if (!isWithinHistoryWindow(fixture.date, range)) {
+      continue;
+    }
+
+    if (!dates[fixture.date]) {
+      dates[fixture.date] = {
+        savedAt: 0,
+        savedAtISO: null,
+        events: []
+      };
+    }
+
+    const bucket = dates[fixture.date];
+
+    const existing = Array.isArray(bucket.events)
+      ? bucket.events
+      : [];
+
+    const merged = new Map();
+
+    // Preserve previously recorded event IDs.
+    for (const event of existing) {
+      if (event?.eventId) {
+        merged.set(String(event.eventId), event);
+      }
+    }
+
+    // New observations replace older versions of the same event ID.
+    for (const event of observedEvents) {
+      if (
+        event?.date === fixture.date &&
+        event?.eventId
+      ) {
+        merged.set(String(event.eventId), event);
+      }
+    }
+
+    const savedAt = Date.now();
+
+    dates[fixture.date] = {
+      savedAt,
+      savedAtISO: new Date(savedAt).toISOString(),
+      events: Array.from(merged.values())
+    };
+  }
+
+  const record = {
+    savedAt: Date.now(),
+    savedAtISO: new Date().toISOString(),
+    window: {
+      earliest: range.earliest,
+      latest: range.latest
+    },
+    dates
+  };
+
+  await store.setJSON(HISTORY_KEY, record);
+
+  return record;
+}
+
+function mergeDateEvents(archivedEvents, liveEvents) {
+  const merged = new Map();
+
+  for (const fixture of archivedEvents) {
+    if (fixture?.eventId) {
+      merged.set(String(fixture.eventId), fixture);
+    }
+  }
+
+  // Current catalogue observations take priority for matching event IDs.
+  for (const fixture of liveEvents) {
+    if (fixture?.eventId) {
+      merged.set(String(fixture.eventId), fixture);
+    }
+  }
+
+  return Array.from(merged.values());
 }
 
 /* -------------------------------------------------------
@@ -796,13 +963,10 @@ function sameCompetition(a, b) {
   const firstCountry = normalize(a.country);
   const secondCountry = normalize(b.country);
 
-  // Matching catalogue competition IDs are sufficient.
   if (firstId && secondId && firstId === secondId) {
     return true;
   }
 
-  // Different IDs do not automatically rule out a match.
-  // The normalized competition names must agree.
   if (
     !firstLeague ||
     !secondLeague ||
@@ -811,7 +975,6 @@ function sameCompetition(a, b) {
     return false;
   }
 
-  // If both countries are known, they must agree.
   if (
     firstCountry &&
     secondCountry &&
@@ -978,6 +1141,10 @@ function compareFixtures(fixtures) {
   };
 }
 
+/* -------------------------------------------------------
+   RESPONSE HELPERS
+------------------------------------------------------- */
+
 function cleanFixture(fixture) {
   const {
     home_normalized,
@@ -999,6 +1166,10 @@ function jsonResponse(statusCode, body) {
     body: JSON.stringify(body)
   };
 }
+
+/* -------------------------------------------------------
+   MAIN SCANNER
+------------------------------------------------------- */
 
 export const handler = async event => {
   const startedAt = Date.now();
@@ -1042,29 +1213,56 @@ export const handler = async event => {
     stage = "connecting Netlify Blobs";
     connectLambda(event);
 
+    const store = getStore(STORE_NAME);
+
     stage = "loading SportyBet catalogue";
     const loaded = await loadCatalogue();
     const catalogue = loaded.catalogue;
 
-    stage = "filtering selected date and sports";
+    stage = "updating historical archive";
 
-    const dateEvents = catalogue.events.filter(
+    // Archive fixtures actually observed in the SportyBet catalogue.
+    const history = await updateHistory(
+      store,
+      catalogue.events
+    );
+
+    stage = "loading selected date from archive and live catalogue";
+
+    const liveDateEvents = catalogue.events.filter(
       fixture => fixture.date === date
     );
 
-    const selectedReal = dateEvents.filter(
+    const archivedBucket = history.dates?.[date];
+
+    const archivedDateEvents =
+      Array.isArray(archivedBucket?.events)
+        ? archivedBucket.events
+        : [];
+
+    // Merge by event ID. Live records override archived versions,
+    // while previously archived IDs remain available.
+    const dateEvents = mergeDateEvents(
+      archivedDateEvents,
+      liveDateEvents
+    );
+
+    const uniqueDateResult = uniqueByEventId(dateEvents);
+    const uniqueDateEvents = uniqueDateResult.events;
+
+    const selectedReal = uniqueDateEvents.filter(
       fixture =>
         fixture.fixture_type === "real" &&
         validSports.includes(fixture.sport)
     );
 
-    const selectedSimulated = dateEvents.filter(
+    const selectedSimulated = uniqueDateEvents.filter(
       fixture =>
         fixture.fixture_type === "simulated" &&
         validSports.includes(fixture.sport)
     );
 
-    const virtualCount = dateEvents.filter(
+    const virtualCount = uniqueDateEvents.filter(
       fixture => fixture.fixture_type === "virtual"
     ).length;
 
@@ -1078,6 +1276,20 @@ export const handler = async event => {
     const comparisons = compareFixtures(selectedReal);
 
     stage = "building response";
+
+    const historyAvailable = archivedDateEvents.length > 0;
+
+    let fixtureDataSource = "live_catalogue";
+
+    if (historyAvailable && liveDateEvents.length > 0) {
+      fixtureDataSource = "history_and_live_catalogue";
+    } else if (historyAvailable) {
+      fixtureDataSource = "historical_archive";
+    }
+
+    const historyStatus = historyAvailable
+      ? "available"
+      : "not_yet_recorded";
 
     return jsonResponse(200, {
       ok: true,
@@ -1112,6 +1324,18 @@ export const handler = async event => {
 
       simulated_fixture_count: simulatedFixtures.length,
       virtual_events_excluded: virtualCount,
+
+      history_enabled: true,
+      history_window_days: {
+        past: HISTORY_DAYS_PAST,
+        future: HISTORY_DAYS_FUTURE
+      },
+      history_date_available: historyAvailable,
+      history_status: historyStatus,
+      history_fixtures_found: archivedDateEvents.length,
+      history_last_updated: archivedBucket?.savedAtISO || null,
+      history_window: history.window,
+      fixture_data_source: fixtureDataSource,
 
       cache_status: loaded.cacheStatus,
       cache_age_seconds: loaded.cacheAgeSeconds,
