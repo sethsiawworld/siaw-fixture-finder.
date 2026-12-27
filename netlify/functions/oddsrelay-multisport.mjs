@@ -15,7 +15,14 @@ const RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000;
 const CACHE_KEY = "sportybet-ghana-catalogue-v3";
 const COOLDOWN_KEY = "sportybet-ghana-cooldown-v1";
 const HISTORY_KEY = "sportybet-ghana-history-v1";
+
 const STORE_NAME = "siaw-fixture-finder-cache";
+const HISTORICAL_STORE_NAME = "siaw-fixture-finder-history";
+
+const HISTORICAL_FUNCTION_PATH =
+  "/.netlify/functions/sportybet-history";
+
+const HISTORICAL_REFRESH_TIMEOUT_MS = 90000;
 
 const HISTORY_DAYS_PAST = 7;
 const HISTORY_DAYS_FUTURE = 7;
@@ -36,6 +43,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let cataloguePromise = null;
 
+/* -------------------------------------------------------
+   GENERAL NORMALIZATION
+------------------------------------------------------- */
+
 function normalize(value) {
   return String(value || "")
     .normalize("NFD")
@@ -45,6 +56,16 @@ function normalize(value) {
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
     .replace(/\s+/g, " ");
+}
+
+function getDate(timestamp) {
+  const date = new Date(Number(timestamp));
+
+  if (!Number.isFinite(date.getTime())) {
+    return null;
+  }
+
+  return date.toISOString().slice(0, 10);
 }
 
 function getEventSport(event) {
@@ -72,6 +93,10 @@ function getEventSport(event) {
     )
   };
 }
+
+/* -------------------------------------------------------
+   SPORT CLASSIFICATION
+------------------------------------------------------- */
 
 function classifySport(event) {
   const info = getEventSport(event);
@@ -127,16 +152,6 @@ function classifySport(event) {
     type: simulated ? "simulated" : "real",
     sport
   };
-}
-
-function getDate(timestamp) {
-  const date = new Date(Number(timestamp));
-
-  if (!Number.isFinite(date.getTime())) {
-    return null;
-  }
-
-  return date.toISOString().slice(0, 10);
 }
 
 function normalizeEvent(event) {
@@ -209,7 +224,7 @@ function uniqueByEventId(events) {
 }
 
 /* -------------------------------------------------------
-   SPORTYBET CATALOGUE
+   SPORTYBET LIVE CATALOGUE
 ------------------------------------------------------- */
 
 async function fetchPage(pageNum) {
@@ -542,14 +557,12 @@ async function updateHistory(store, observedEvents) {
 
   const dates = history.dates || {};
 
-  // Remove dates outside the rolling 15-calendar-day window.
   for (const date of Object.keys(dates)) {
     if (!isWithinHistoryWindow(date, range)) {
       delete dates[date];
     }
   }
 
-  // Save every observed fixture under its actual kickoff date.
   for (const fixture of observedEvents) {
     if (!fixture?.date || !fixture?.eventId) continue;
 
@@ -573,14 +586,12 @@ async function updateHistory(store, observedEvents) {
 
     const merged = new Map();
 
-    // Preserve previously recorded event IDs.
     for (const event of existing) {
       if (event?.eventId) {
         merged.set(String(event.eventId), event);
       }
     }
 
-    // New observations replace older versions of the same event ID.
     for (const event of observedEvents) {
       if (
         event?.date === fixture.date &&
@@ -623,7 +634,7 @@ function mergeDateEvents(archivedEvents, liveEvents) {
     }
   }
 
-  // Current catalogue observations take priority for matching event IDs.
+  // Current catalogue observations take priority.
   for (const fixture of liveEvents) {
     if (fixture?.eventId) {
       merged.set(String(fixture.eventId), fixture);
@@ -631,6 +642,343 @@ function mergeDateEvents(archivedEvents, liveEvents) {
   }
 
   return Array.from(merged.values());
+}
+
+/* -------------------------------------------------------
+   DATE-SPECIFIC HISTORICAL ARCHIVE
+------------------------------------------------------- */
+
+function getSiteOrigin(event) {
+  const possibleUrls = [
+    event?.rawUrl,
+    process.env.URL,
+    process.env.DEPLOY_PRIME_URL,
+    process.env.DEPLOY_URL
+  ];
+
+  for (const value of possibleUrls) {
+    if (!value) continue;
+
+    try {
+      return new URL(value).origin;
+    } catch {
+      // Try the next available URL.
+    }
+  }
+
+  const headers = event?.headers || {};
+
+  const host =
+    headers["x-forwarded-host"] ||
+    headers["X-Forwarded-Host"] ||
+    headers.host ||
+    headers.Host;
+
+  if (host) {
+    const protocol =
+      headers["x-forwarded-proto"] ||
+      headers["X-Forwarded-Proto"] ||
+      "https";
+
+    return `${protocol}://${host}`;
+  }
+
+  throw new Error(
+    "Could not determine the Netlify site address needed to refresh historical results."
+  );
+}
+
+function validHistoricalArchive(record, date, sport) {
+  return Boolean(
+    record &&
+    record.date === date &&
+    record.sport === sport &&
+    record.paginationComplete === true &&
+    Array.isArray(record.events)
+  );
+}
+
+async function readHistoricalArchives(
+  historicalStore,
+  date,
+  sports
+) {
+  const found = {};
+  const missing = [];
+  const errors = [];
+
+  for (const sport of sports) {
+    const key = `results/${date}/${sport}.json`;
+
+    try {
+      const record = await historicalStore.get(key, {
+        type: "json"
+      });
+
+      if (validHistoricalArchive(record, date, sport)) {
+        found[sport] = record;
+      } else {
+        missing.push(sport);
+      }
+    } catch (error) {
+      missing.push(sport);
+      errors.push({
+        sport,
+        message: error?.message || String(error)
+      });
+    }
+  }
+
+  return {
+    found,
+    missing,
+    errors
+  };
+}
+
+async function refreshHistoricalArchives(event, date, sports) {
+  if (!sports.length) {
+    return {
+      attempted: false,
+      succeeded: false,
+      status: "not_needed",
+      message: null
+    };
+  }
+
+  const origin = getSiteOrigin(event);
+
+  const url = new URL(
+    HISTORICAL_FUNCTION_PATH,
+    origin
+  );
+
+  url.searchParams.set("date", date);
+  url.searchParams.set("sports", sports.join(","));
+
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    headers: {
+      "Accept": "application/json"
+    },
+    signal: AbortSignal.timeout(
+      HISTORICAL_REFRESH_TIMEOUT_MS
+    )
+  });
+
+  const text = await response.text();
+
+  let data;
+
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(
+      `Historical refresh returned unreadable data (HTTP ${response.status}).`
+    );
+  }
+
+  if (!response.ok || data?.ok === false) {
+    throw new Error(
+      data?.error ||
+      data?.message ||
+      `Historical refresh failed with HTTP ${response.status}.`
+    );
+  }
+
+  return {
+    attempted: true,
+    succeeded: true,
+    status: "completed",
+    message: null,
+    response: data
+  };
+}
+
+/*
+ * The historical archive has a different record shape from the live
+ * catalogue. Convert its events into the scanner's standard fixture shape.
+ *
+ * The selected archive sport is authoritative. This is important because
+ * Rugby League and Rugby Union share SportyBet's sport ID.
+ */
+
+function classifyHistoricalFixture(event, selectedSport) {
+  const rawText = normalize([
+    event?.sportName,
+    event?.competition,
+    event?.raw?.sport?.name,
+    event?.raw?.category?.name,
+    event?.raw?.tournament?.name,
+    event?.raw?.event?.sport?.name,
+    event?.raw?.event?.tournament?.name
+  ].filter(Boolean).join(" "));
+
+  if (
+    /\b(efootball|e soccer|esoccer|virtual football|ebasketball|e basketball|etennis|e tennis|esport|esports)\b/.test(rawText)
+  ) {
+    return "virtual";
+  }
+
+  if (
+    /\b(simulated reality|srl|virtual|simulated|nextgen e basket|esportsbattle)\b/.test(rawText)
+  ) {
+    return "simulated";
+  }
+
+  return SPORT_NAMES[selectedSport] ? "real" : "other";
+}
+
+function normalizeHistoricalEvent(event, selectedSport, date) {
+  const eventId = String(event?.eventId || "");
+  const home = String(event?.home || "");
+  const away = String(event?.away || "");
+  const kickoff = Number(event?.kickoff);
+
+  if (
+    !eventId ||
+    !home ||
+    !away ||
+    !Number.isFinite(kickoff)
+  ) {
+    return null;
+  }
+
+  // Prevent records from another calendar date entering this scan.
+  if (getDate(kickoff) !== date) {
+    return null;
+  }
+
+  const league = String(
+    event?.competition || "Competition unavailable"
+  );
+
+  const fixtureType = classifyHistoricalFixture(
+    event,
+    selectedSport
+  );
+
+  return {
+    id: eventId,
+    eventId,
+    gameId: String(event?.gameId || ""),
+    bookmaker: "sportybet_gh",
+    bookmaker_name: "SportyBet Ghana",
+
+    // Use the archive's selected sport, not the shared SportyBet sport ID.
+    sport: selectedSport,
+    sport_name: SPORT_NAMES[selectedSport],
+    fixture_type: fixtureType,
+
+    home,
+    away,
+    league,
+    country: String(event?.country || ""),
+    league_id: String(
+      event?.tournamentId ||
+      event?.categoryId ||
+      ""
+    ),
+    league_certainty:
+      event?.tournamentId || event?.categoryId
+        ? "SportyBet historical tournament ID"
+        : "Historical competition name only",
+
+    kickoff,
+    date,
+
+    match_status:
+      event?.matchStatus ??
+      event?.status ??
+      null,
+
+    completion_status:
+      event?.completionStatus ?? null,
+
+    home_score:
+      event?.homeScore ?? null,
+
+    away_score:
+      event?.awayScore ?? null,
+
+    regular_time_score:
+      event?.regularTimeScore ?? null,
+
+    set_score:
+      event?.setScore ?? null,
+
+    game_score:
+      event?.gameScore ?? null,
+
+    source: "sportybet_gh_historical_archive",
+
+    home_normalized: normalize(home),
+    away_normalized: normalize(away),
+    league_normalized: normalize(league)
+  };
+}
+
+function buildHistoricalFixtures(records, sports, date) {
+  const fixtures = [];
+  const archiveStats = {};
+
+  for (const sport of sports) {
+    const record = records[sport];
+
+    if (!record) {
+      archiveStats[sport] = {
+        available: false,
+        archivedRows: 0,
+        validFixtures: 0,
+        invalidRows: 0,
+        lastUpdated: null
+      };
+
+      continue;
+    }
+
+    const events = Array.isArray(record.events)
+      ? record.events
+      : [];
+
+    let invalidRows = 0;
+    let validFixtures = 0;
+
+    for (const event of events) {
+      const fixture = normalizeHistoricalEvent(
+        event,
+        sport,
+        date
+      );
+
+      if (!fixture) {
+        invalidRows++;
+        continue;
+      }
+
+      fixtures.push(fixture);
+      validFixtures++;
+    }
+
+    archiveStats[sport] = {
+      available: true,
+      archivedRows: events.length,
+      validFixtures,
+      invalidRows,
+      lastUpdated:
+        record.savedAtISO ||
+        record.savedAt ||
+        null
+    };
+  }
+
+  const unique = uniqueByEventId(fixtures);
+
+  return {
+    fixtures: unique.events,
+    duplicatesRemoved: unique.duplicatesRemoved,
+    archiveStats
+  };
 }
 
 /* -------------------------------------------------------
@@ -1199,9 +1547,13 @@ export const handler = async event => {
       });
     }
 
-    const validSports = requestedSports.filter(
-      sport => Object.hasOwn(SPORT_NAMES, sport)
-    );
+    const validSports = [
+      ...new Set(
+        requestedSports.filter(
+          sport => Object.hasOwn(SPORT_NAMES, sport)
+        )
+      )
+    ];
 
     if (validSports.length === 0) {
       return jsonResponse(400, {
@@ -1211,44 +1563,179 @@ export const handler = async event => {
     }
 
     stage = "connecting Netlify Blobs";
+
     connectLambda(event);
 
     const store = getStore(STORE_NAME);
-
-    stage = "loading SportyBet catalogue";
-    const loaded = await loadCatalogue();
-    const catalogue = loaded.catalogue;
-
-    stage = "updating historical archive";
-
-    // Archive fixtures actually observed in the SportyBet catalogue.
-    const history = await updateHistory(
-      store,
-      catalogue.events
+    const historicalStore = getStore(
+      HISTORICAL_STORE_NAME
     );
 
-    stage = "loading selected date from archive and live catalogue";
+    /* -----------------------------------------------
+       LOAD LIVE CATALOGUE
+    ----------------------------------------------- */
+
+    let loaded = null;
+    let catalogue = {
+      events: [],
+      catalogueEventsReceived: 0,
+      duplicateEventRowsRemoved: 0,
+      pagesLoaded: 0,
+      paginationComplete: false,
+      savedAt: 0,
+      savedAtISO: null
+    };
+
+    let catalogueError = null;
+
+    stage = "loading SportyBet catalogue";
+
+    try {
+      loaded = await loadCatalogue();
+      catalogue = loaded.catalogue;
+    } catch (error) {
+      catalogueError = error?.message || String(error);
+
+      loaded = {
+        catalogue,
+        cacheStatus: "unavailable",
+        cacheAgeSeconds: null,
+        warning:
+          `Live catalogue unavailable. ${catalogueError}`
+      };
+    }
+
+    /* -----------------------------------------------
+       UPDATE ROLLING HISTORY
+    ----------------------------------------------- */
+
+    stage = "updating rolling historical archive";
+
+    let history = {
+      savedAt: 0,
+      savedAtISO: null,
+      window: getHistoryDateRange(),
+      dates: {}
+    };
+
+    let rollingHistoryWarning = null;
+
+    try {
+      history = await updateHistory(
+        store,
+        catalogue.events
+      );
+    } catch (error) {
+      rollingHistoryWarning =
+        `Rolling history could not be updated: ${error?.message || String(error)}`;
+    }
+
+    /* -----------------------------------------------
+       CHECK DATE-SPECIFIC HISTORICAL ARCHIVES
+    ----------------------------------------------- */
+
+    stage = "checking date-specific historical archives";
+
+    let archiveRead = await readHistoricalArchives(
+      historicalStore,
+      date,
+      validSports
+    );
+
+    const initiallyMissingSports = [
+      ...archiveRead.missing
+    ];
+
+    let refresh = {
+      attempted: false,
+      succeeded: false,
+      status: "not_needed",
+      message: null
+    };
+
+    /* -----------------------------------------------
+       REFRESH ONLY MISSING OR INVALID ARCHIVES
+    ----------------------------------------------- */
+
+    if (archiveRead.missing.length > 0) {
+      stage = "refreshing missing historical archives";
+
+      try {
+        refresh = await refreshHistoricalArchives(
+          event,
+          date,
+          archiveRead.missing
+        );
+      } catch (error) {
+        refresh = {
+          attempted: true,
+          succeeded: false,
+          status: "failed",
+          message: error?.message || String(error)
+        };
+      }
+
+      // Always reread after a refresh attempt. Some sports may
+      // have been saved successfully even if another sport failed.
+      stage = "rereading historical archives";
+
+      archiveRead = await readHistoricalArchives(
+        historicalStore,
+        date,
+        validSports
+      );
+    }
+
+    /* -----------------------------------------------
+       NORMALIZE HISTORICAL FIXTURES
+    ----------------------------------------------- */
+
+    stage = "normalizing historical fixtures";
+
+    const historical = buildHistoricalFixtures(
+      archiveRead.found,
+      validSports,
+      date
+    );
+
+    /* -----------------------------------------------
+       MERGE ALL AVAILABLE DATE DATA
+    ----------------------------------------------- */
+
+    stage = "loading selected date from all sources";
 
     const liveDateEvents = catalogue.events.filter(
       fixture => fixture.date === date
     );
 
-    const archivedBucket = history.dates?.[date];
+    const rollingBucket = history.dates?.[date];
 
-    const archivedDateEvents =
-      Array.isArray(archivedBucket?.events)
-        ? archivedBucket.events
+    const rollingDateEvents =
+      Array.isArray(rollingBucket?.events)
+        ? rollingBucket.events
         : [];
 
-    // Merge by event ID. Live records override archived versions,
-    // while previously archived IDs remain available.
-    const dateEvents = mergeDateEvents(
-      archivedDateEvents,
+    const allArchivedEvents = [
+      ...rollingDateEvents,
+      ...historical.fixtures
+    ];
+
+    // Merge by event ID. Live catalogue data takes priority,
+    // while both archive sources preserve older event IDs.
+    const mergedDateEvents = mergeDateEvents(
+      allArchivedEvents,
       liveDateEvents
     );
 
-    const uniqueDateResult = uniqueByEventId(dateEvents);
+    const uniqueDateResult = uniqueByEventId(
+      mergedDateEvents
+    );
+
     const uniqueDateEvents = uniqueDateResult.events;
+
+    /* -----------------------------------------------
+       FILTER SELECTED REAL AND SIMULATED FIXTURES
+    ----------------------------------------------- */
 
     const selectedReal = uniqueDateEvents.filter(
       fixture =>
@@ -1263,39 +1750,147 @@ export const handler = async event => {
     );
 
     const virtualCount = uniqueDateEvents.filter(
-      fixture => fixture.fixture_type === "virtual"
+      fixture =>
+        fixture.fixture_type === "virtual" &&
+        validSports.includes(fixture.sport)
     ).length;
+
+    /* -----------------------------------------------
+       COMPARE FIXTURES
+    ----------------------------------------------- */
 
     stage = "preparing fixture results";
 
     const fixtures = selectedReal.map(cleanFixture);
-    const simulatedFixtures = selectedSimulated.map(cleanFixture);
+    const simulatedFixtures = selectedSimulated.map(
+      cleanFixture
+    );
 
     stage = "comparing fixtures";
 
     const comparisons = compareFixtures(selectedReal);
 
+    /* -----------------------------------------------
+       BUILD SOURCE AND ARCHIVE STATUS
+    ----------------------------------------------- */
+
     stage = "building response";
 
-    const historyAvailable = archivedDateEvents.length > 0;
+    const historicalSportsFound = Object.keys(
+      archiveRead.found
+    );
 
-    let fixtureDataSource = "live_catalogue";
+    const historicalSportsMissing = [
+      ...archiveRead.missing
+    ];
 
-    if (historyAvailable && liveDateEvents.length > 0) {
-      fixtureDataSource = "history_and_live_catalogue";
-    } else if (historyAvailable) {
-      fixtureDataSource = "historical_archive";
+    const historicalArchiveAvailable =
+      historicalSportsFound.length > 0;
+
+    const historicalArchiveComplete =
+      historicalSportsMissing.length === 0;
+
+    const historicalArchiveFixtureCount =
+      historical.fixtures.length;
+
+    const rollingHistoryAvailable =
+      rollingDateEvents.length > 0;
+
+    const historyAvailable =
+      historicalArchiveAvailable ||
+      rollingHistoryAvailable;
+
+    let fixtureDataSource = "no_data";
+
+    const sourceFlags = [];
+
+    if (historicalArchiveAvailable) {
+      sourceFlags.push("historical_archive");
     }
 
-    const historyStatus = historyAvailable
-      ? "available"
-      : "not_yet_recorded";
+    if (rollingHistoryAvailable) {
+      sourceFlags.push("rolling_history");
+    }
+
+    if (liveDateEvents.length > 0) {
+      sourceFlags.push("live_catalogue");
+    }
+
+    if (sourceFlags.length === 1) {
+      fixtureDataSource = sourceFlags[0];
+    } else if (sourceFlags.length > 1) {
+      fixtureDataSource = "combined_sources";
+    }
+
+    let historyStatus = "not_available";
+
+    if (historicalArchiveComplete) {
+      historyStatus = "complete";
+    } else if (historicalArchiveAvailable) {
+      historyStatus = "partially_available";
+    } else if (rollingHistoryAvailable) {
+      historyStatus = "rolling_history_only";
+    }
+
+    const historicalLastUpdatedValues =
+      historicalSportsFound
+        .map(sport => {
+          const record = archiveRead.found[sport];
+
+          return record?.savedAtISO ||
+            (record?.savedAt
+              ? new Date(record.savedAt).toISOString()
+              : null);
+        })
+        .filter(Boolean)
+        .sort();
+
+    const historicalLastUpdated =
+      historicalLastUpdatedValues.length
+        ? historicalLastUpdatedValues[
+            historicalLastUpdatedValues.length - 1
+          ]
+        : null;
+
+    const warnings = [];
+
+    if (loaded.warning) {
+      warnings.push(loaded.warning);
+    }
+
+    if (catalogueError) {
+      warnings.push(
+        `Live catalogue unavailable: ${catalogueError}`
+      );
+    }
+
+    if (rollingHistoryWarning) {
+      warnings.push(rollingHistoryWarning);
+    }
+
+    if (refresh.message) {
+      warnings.push(
+        `Historical archive refresh failed: ${refresh.message}`
+      );
+    }
+
+    if (historicalSportsMissing.length > 0) {
+      warnings.push(
+        `Historical archives remain unavailable for: ${historicalSportsMissing.join(", ")}.`
+      );
+    }
+
+    const historyFixtureCount =
+      rollingDateEvents.length;
 
     return jsonResponse(200, {
       ok: true,
-      source: "SportyBet Ghana direct catalogue",
+
+      source: "SportyBet Ghana direct catalogue and historical results",
       source_verified: true,
+
       date,
+
       selected_bookmakers: ["sportybet_gh"],
       selected_sports: validSports,
 
@@ -1318,31 +1913,133 @@ export const handler = async event => {
       searches_requested: 1,
       searches_completed: 1,
       searches_failed: 0,
-      comparison_performed: true,
-      pagination_complete: catalogue.paginationComplete,
-      pages_loaded: catalogue.pagesLoaded,
 
-      simulated_fixture_count: simulatedFixtures.length,
+      comparison_performed: true,
+
+      pagination_complete:
+        catalogue.paginationComplete === true,
+
+      pages_loaded: catalogue.pagesLoaded ?? 0,
+
+      simulated_fixture_count:
+        simulatedFixtures.length,
+
       virtual_events_excluded: virtualCount,
 
+      /* -------------------------------------------
+         ROLLING HISTORY STATUS
+      ------------------------------------------- */
+
       history_enabled: true,
+
       history_window_days: {
         past: HISTORY_DAYS_PAST,
         future: HISTORY_DAYS_FUTURE
       },
+
       history_date_available: historyAvailable,
+
       history_status: historyStatus,
-      history_fixtures_found: archivedDateEvents.length,
-      history_last_updated: archivedBucket?.savedAtISO || null,
+
+      history_fixtures_found: historyFixtureCount,
+
+      history_last_updated:
+        rollingBucket?.savedAtISO || null,
+
       history_window: history.window,
+
+      /* -------------------------------------------
+         DATE-SPECIFIC ARCHIVE STATUS
+      ------------------------------------------- */
+
+      historical_archive_enabled: true,
+
+      historical_archive_store:
+        HISTORICAL_STORE_NAME,
+
+      historical_archive_status:
+        historicalArchiveComplete
+          ? "complete"
+          : historicalArchiveAvailable
+            ? "partial"
+            : "unavailable",
+
+      historical_archive_complete:
+        historicalArchiveComplete,
+
+      historical_archive_requested_sports:
+        validSports,
+
+      historical_archive_found_sports:
+        historicalSportsFound,
+
+      historical_archive_missing_sports:
+        historicalSportsMissing,
+
+      historical_archive_initially_missing_sports:
+        initiallyMissingSports,
+
+      historical_archive_fixture_count:
+        historicalArchiveFixtureCount,
+
+      historical_archive_duplicates_removed:
+        historical.duplicatesRemoved,
+
+      historical_archive_last_updated:
+        historicalLastUpdated,
+
+      historical_archive_sport_details:
+        historical.archiveStats,
+
+      historical_refresh_attempted:
+        refresh.attempted,
+
+      historical_refresh_succeeded:
+        refresh.succeeded,
+
+      historical_refresh_status:
+        refresh.status,
+
+      historical_refresh_message:
+        refresh.message,
+
+      historical_archive_read_errors:
+        archiveRead.errors,
+
+      /* -------------------------------------------
+         COMBINED FIXTURE SOURCE
+      ------------------------------------------- */
+
       fixture_data_source: fixtureDataSource,
 
+      live_catalogue_fixtures_for_date:
+        liveDateEvents.length,
+
+      rolling_history_fixtures_for_date:
+        rollingDateEvents.length,
+
+      combined_unique_fixtures_for_date:
+        uniqueDateEvents.length,
+
+      combined_duplicate_event_ids_removed:
+        uniqueDateResult.duplicatesRemoved,
+
+      /* -------------------------------------------
+         CATALOGUE CACHE STATUS
+      ------------------------------------------- */
+
       cache_status: loaded.cacheStatus,
-      cache_age_seconds: loaded.cacheAgeSeconds,
-      catalogue_last_updated: catalogue.savedAtISO,
+
+      cache_age_seconds:
+        loaded.cacheAgeSeconds,
+
+      catalogue_last_updated:
+        catalogue.savedAtISO || null,
+
       cache_warning: loaded.warning,
 
-      processing_time_ms: Date.now() - startedAt,
+      processing_time_ms:
+        Date.now() - startedAt,
 
       verified: comparisons.verified,
       potential: comparisons.potential,
@@ -1351,7 +2048,7 @@ export const handler = async event => {
       fixtures,
       simulated_fixtures: simulatedFixtures,
 
-      errors: loaded.warning ? [loaded.warning] : []
+      errors: warnings
     });
 
   } catch (error) {
