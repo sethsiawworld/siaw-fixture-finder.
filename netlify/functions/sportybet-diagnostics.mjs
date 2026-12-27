@@ -1,12 +1,11 @@
 
-const ENDPOINT =
-  "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
+const BASE =
+  "https://www.sportybet.com/api/gh/factsCenter/";
 
-const MAX_BATCHES = 20;
-const DELAY_MS = 500;
-
-const sleep = ms =>
-  new Promise(resolve => setTimeout(resolve, ms));
+const ENDPOINTS = [
+  "orderedSportList",
+  "sportList"
+];
 
 function jsonResponse(statusCode, body) {
   return {
@@ -19,176 +18,64 @@ function jsonResponse(statusCode, body) {
   };
 }
 
-async function fetchBatch(date, cursor) {
-  const startTime = Date.parse(`${date}T00:00:00.000Z`);
-  const endTime = Date.parse(`${date}T23:59:59.999Z`);
+async function testEndpoint(name) {
+  const url = `${BASE}${name}?_t=${Date.now()}`;
 
-  const params = new URLSearchParams({
-    count: "20",
-    lastId: cursor,
-    sportId: "sr:sport:1",
-    startTime: String(startTime),
-    endTime: String(endTime),
-    OperId: "2",
-    _t: String(Date.now())
-  });
+  try {
+    const response = await fetch(url, {
+      headers: {
+        Accept: "application/json, text/plain, */*",
+        Origin: "https://www.sportybet.com",
+        Referer: "https://www.sportybet.com/gh/"
+      },
+      signal: AbortSignal.timeout(20000)
+    });
 
-  const res = await fetch(`${ENDPOINT}?${params}`, {
-    headers: {
-      Accept: "application/json, text/plain, */*",
-      Origin: "https://www.sportybet.com",
-      Referer: "https://www.sportybet.com/gh/"
-    },
-    signal: AbortSignal.timeout(20000)
-  });
+    const text = await response.text();
 
-  const text = await res.text();
-  const payload = JSON.parse(text);
+    let payload;
 
-  return {
-    httpStatus: res.status,
-    bizCode: payload?.bizCode ?? null,
-    message: payload?.message ?? null,
-    data: payload?.data ?? {}
-  };
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = { rawResponse: text.slice(0, 5000) };
+    }
+
+    return {
+      endpoint: name,
+      httpStatus: response.status,
+      bizCode: payload?.bizCode ?? null,
+      message: payload?.message ?? null,
+      payload
+    };
+
+  } catch (error) {
+    return {
+      endpoint: name,
+      error: error?.message || String(error)
+    };
+  }
 }
 
 export const handler = async event => {
   if (event.httpMethod !== "GET") {
-    return jsonResponse(405, { ok: false, error: "Use GET." });
-  }
-
-  const date = String(
-    event.queryStringParameters?.date || ""
-  );
-
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    return jsonResponse(400, {
+    return jsonResponse(405, {
       ok: false,
-      error: "Supply date=YYYY-MM-DD."
+      error: "Use GET."
     });
   }
 
-  try {
-    let cursor = "";
-    const seenEventIds = new Set();
-    const seenCursors = new Set();
-    const batches = [];
+  const results = [];
 
-    let totalRecords = 0;
-    let duplicateRecords = 0;
-    let stoppedReason = "Maximum test batches reached.";
-
-    for (let number = 1; number <= MAX_BATCHES; number++) {
-      if (number > 1) await sleep(DELAY_MS);
-
-      const result = await fetchBatch(date, cursor);
-
-      if (
-        result.httpStatus !== 200 ||
-        result.bizCode !== 10000
-      ) {
-        stoppedReason = "Request failed.";
-        batches.push({
-          batch: number,
-          cursorUsed: cursor || "(initial request)",
-          httpStatus: result.httpStatus,
-          bizCode: result.bizCode,
-          message: result.message
-        });
-        break;
-      }
-
-      const tournaments = Array.isArray(result.data.tournaments)
-        ? result.data.tournaments
-        : [];
-
-      let batchEvents = 0;
-      let batchDuplicates = 0;
-
-      const ids = [];
-
-      for (const tournament of tournaments) {
-        const events = Array.isArray(tournament.events)
-          ? tournament.events
-          : [];
-
-        for (const event of events) {
-          if (!event.eventId) continue;
-
-          batchEvents++;
-          ids.push(String(event.eventId));
-
-          if (seenEventIds.has(String(event.eventId))) {
-            batchDuplicates++;
-            duplicateRecords++;
-          } else {
-            seenEventIds.add(String(event.eventId));
-          }
-        }
-      }
-
-      totalRecords += batchEvents;
-
-      const lastTournament = tournaments[tournaments.length - 1];
-      const nextCursor = String(lastTournament?.id || "");
-
-      batches.push({
-        batch: number,
-        cursorUsed: cursor || "(initial request)",
-        httpStatus: result.httpStatus,
-        bizCode: result.bizCode,
-        tournamentCount: tournaments.length,
-        eventCount: batchEvents,
-        newUniqueEvents: batchEvents - batchDuplicates,
-        duplicateEvents: batchDuplicates,
-        firstEventIds: ids.slice(0, 3),
-        lastEventIds: ids.slice(-3),
-        lastTournament: lastTournament
-          ? {
-              id: lastTournament.id,
-              name: lastTournament.name
-            }
-          : null,
-        moreEvents: result.data.moreEvents ?? null
-      });
-
-      if (result.data.moreEvents !== true) {
-        stoppedReason = "SportyBet says there are no more events.";
-        break;
-      }
-
-      if (!nextCursor) {
-        stoppedReason = "No next tournament cursor was returned.";
-        break;
-      }
-
-      if (seenCursors.has(nextCursor) || nextCursor === cursor) {
-        stoppedReason = "Cursor repeated; pagination stopped safely.";
-        break;
-      }
-
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
-    }
-
-    return jsonResponse(200, {
-      ok: true,
-      test: "SportyBet continuous tournament pagination",
-      date,
-      maxBatches: MAX_BATCHES,
-      batchesCompleted: batches.length,
-      totalEventRows: totalRecords,
-      uniqueEventIds: seenEventIds.size,
-      duplicateEventRows: duplicateRecords,
-      paginationStoppedBecause: stoppedReason,
-      batches
-    });
-
-  } catch (error) {
-    return jsonResponse(502, {
-      ok: false,
-      error: error?.message || String(error)
-    });
+  for (const endpoint of ENDPOINTS) {
+    results.push(await testEndpoint(endpoint));
   }
+
+  return jsonResponse(200, {
+    ok: true,
+    test: "SportyBet Ghana sport ID discovery",
+    region: "Ghana",
+    endpointsTested: ENDPOINTS,
+    results
+  });
 };
