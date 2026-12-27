@@ -212,6 +212,19 @@ input[type="date"] {
   margin:0;
 }
 
+.all-sports-chip {
+  border:1px solid #e5bd20;
+  background:#fff8d9;
+  color:#765b00;
+  font-weight:900;
+}
+
+.all-sports-chip.active {
+  background:var(--yellow);
+  border-color:var(--yellow);
+  color:#183451;
+}
+
 .quick-stats {
   display:grid;
   grid-template-columns:repeat(4,1fr);
@@ -524,6 +537,11 @@ input[type="date"] {
 
   <div class="sports" id="sportGrid">
 
+    <label class="sport-chip all-sports-chip active">
+      <input type="checkbox" id="allSportsCheckbox" checked>
+      All Sports
+    </label>
+
     <label class="sport-chip active">
       <input type="checkbox" name="sport" value="football" checked>
       Football
@@ -676,6 +694,11 @@ const SPORT_NAMES = {
 const dateInput = document.getElementById("fixtureDate");
 const scanButton = document.getElementById("scanButton");
 const statusBox = document.getElementById("status");
+const allSportsCheckbox = document.getElementById("allSportsCheckbox");
+
+const sportInputs = Array.from(
+  document.querySelectorAll('input[name="sport"]')
+);
 
 function localDateString(date = new Date()) {
   return [
@@ -701,27 +724,46 @@ function setDateLimits() {
 setDateLimits();
 
 function selectedSports() {
-  return Array.from(
-    document.querySelectorAll('input[name="sport"]:checked')
-  ).map(input => input.value);
+  return sportInputs
+    .filter(input => input.checked)
+    .map(input => input.value);
 }
 
 function updateSportSelection() {
-  const inputs = document.querySelectorAll('input[name="sport"]');
-
-  inputs.forEach(input => {
+  sportInputs.forEach(input => {
     input.closest(".sport-chip").classList.toggle(
       "active",
       input.checked
     );
   });
 
+  const selectedCount = selectedSports().length;
+
+  allSportsCheckbox.checked =
+    selectedCount === sportInputs.length;
+
+  allSportsCheckbox.indeterminate =
+    selectedCount > 0 && selectedCount < sportInputs.length;
+
+  allSportsCheckbox.closest(".sport-chip").classList.toggle(
+    "active",
+    allSportsCheckbox.checked
+  );
+
   document.getElementById("sportSelectionLabel").textContent =
-    `${selectedSports().length} selected`;
+    `${selectedCount} selected`;
 }
 
-document.querySelectorAll('input[name="sport"]').forEach(input => {
-  input.addEventListener("change", updateSportSelection);
+allSportsCheckbox.addEventListener("change",() => {
+  sportInputs.forEach(input => {
+    input.checked = allSportsCheckbox.checked;
+  });
+
+  updateSportSelection();
+});
+
+sportInputs.forEach(input => {
+  input.addEventListener("change",updateSportSelection);
 });
 
 function showStatus(message,type="") {
@@ -751,6 +793,26 @@ function formatTime(value) {
 
   if(Number.isNaN(date.getTime())) {
     return "Time unavailable";
+  }
+
+  return date.toLocaleString("en-GB",{
+    timeZone:"Africa/Accra",
+    day:"2-digit",
+    month:"short",
+    year:"numeric",
+    hour:"2-digit",
+    minute:"2-digit",
+    hour12:false
+  });
+}
+
+function formatArchiveTime(value) {
+  if(!value) return "Not supplied";
+
+  const date = new Date(value);
+
+  if(Number.isNaN(date.getTime())) {
+    return String(value);
   }
 
   return date.toLocaleString("en-GB",{
@@ -945,6 +1007,30 @@ function renderResults(data) {
 
   const report = document.getElementById("scanReport");
 
+  const historyEnabled =
+    data.history_enabled === true ? "Yes" :
+    data.history_enabled === false ? "No" : "Not reported";
+
+  const historyStatus =
+    data.history_status || "Not reported";
+
+  const historyCount =
+    data.history_fixtures_found ?? "Not reported";
+
+  const historyAvailable =
+    data.history_date_available === true ? "Yes" :
+    data.history_date_available === false ? "No" :
+    "Not reported";
+
+  const historyLastUpdated =
+    formatArchiveTime(data.history_last_updated);
+
+  const historyWindow =
+    data.history_window || "Not reported";
+
+  const dataSource =
+    data.fixture_data_source || "Not reported";
+
   report.innerHTML = `
     <strong>Source:</strong> ${escapeHTML(data.source || "SportyBet Ghana")}<br>
     <strong>Date:</strong> ${escapeHTML(data.date)}<br>
@@ -953,7 +1039,16 @@ function renderResults(data) {
     <strong>Catalogue events received:</strong> ${escapeHTML(data.catalogue_events_received)}<br>
     <strong>Pagination complete:</strong> ${data.pagination_complete ? "Yes" : "No"}<br>
     <strong>Virtual events excluded:</strong> ${escapeHTML(data.virtual_events_excluded)}<br>
-    <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count)}
+    <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count)}<br>
+    <br>
+    <strong>FIXTURE ARCHIVE</strong><br>
+    <strong>Archive enabled:</strong> ${escapeHTML(historyEnabled)}<br>
+    <strong>Archive status:</strong> ${escapeHTML(historyStatus)}<br>
+    <strong>Archived fixtures for this date:</strong> ${escapeHTML(historyCount)}<br>
+    <strong>Historical date available:</strong> ${escapeHTML(historyAvailable)}<br>
+    <strong>Last archive update:</strong> ${escapeHTML(historyLastUpdated)}<br>
+    <strong>Archive window:</strong> ${escapeHTML(historyWindow)}<br>
+    <strong>Fixture data source:</strong> ${escapeHTML(dataSource)}
   `;
 
   renderPairs(
