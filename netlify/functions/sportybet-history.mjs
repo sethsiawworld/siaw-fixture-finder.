@@ -1,3 +1,4 @@
+
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const ENDPOINT =
@@ -10,6 +11,9 @@ const MAX_BATCHES = 20;
 const DELAY_MS = 350;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const MIN_TIMESTAMP = Date.UTC(2000, 0, 1);
+const MAX_TIMESTAMP = Date.UTC(2100, 0, 1);
 
 const SPORTS = {
   football: {
@@ -98,10 +102,94 @@ function isCompleted(event) {
   return status === 4 || matchStatus === "ended";
 }
 
-function normalizeHistoricalEvent(event, sportKey, config, tournament) {
-  const eventId = String(event?.eventId || "");
+/**
+ * Converts supported SportyBet timestamp formats to milliseconds.
+ * Numeric timestamps below 1 trillion are treated as seconds.
+ */
+function normalizeTimestamp(value) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === ""
+  ) {
+    return null;
+  }
 
-  if (!eventId) return null;
+  let timestamp = Number(value);
+
+  if (!Number.isFinite(timestamp)) {
+    const parsed = Date.parse(String(value));
+
+    if (!Number.isFinite(parsed)) {
+      return null;
+    }
+
+    timestamp = parsed;
+  }
+
+  // Convert Unix seconds to milliseconds.
+  if (Math.abs(timestamp) < 1e12) {
+    timestamp *= 1000;
+  }
+
+  if (
+    !Number.isFinite(timestamp) ||
+    timestamp < MIN_TIMESTAMP ||
+    timestamp >= MAX_TIMESTAMP
+  ) {
+    return null;
+  }
+
+  return Math.trunc(timestamp);
+}
+
+function getEventKickoff(event) {
+  const candidates = [
+    ["estimateStartTime", event?.estimateStartTime],
+    ["startTime", event?.startTime],
+    ["eventStartTime", event?.eventStartTime],
+    ["kickoff", event?.kickoff]
+  ];
+
+  for (const [field, value] of candidates) {
+    const timestamp = normalizeTimestamp(value);
+
+    if (timestamp !== null) {
+      return {
+        kickoff: timestamp,
+        kickoffField: field
+      };
+    }
+  }
+
+  return {
+    kickoff: null,
+    kickoffField: null
+  };
+}
+
+function normalizeHistoricalEvent(
+  event,
+  sportKey,
+  config,
+  tournament
+) {
+  const eventId = String(event?.eventId || "").trim();
+
+  if (!eventId) {
+    return null;
+  }
+
+  const home = String(event?.homeTeamName || "").trim();
+  const away = String(event?.awayTeamName || "").trim();
+
+  const kickoffData = getEventKickoff(event);
+  const kickoff = kickoffData.kickoff;
+
+  const kickoffDate =
+    kickoff !== null
+      ? new Date(kickoff).toISOString().slice(0, 10)
+      : null;
 
   return {
     eventId,
@@ -123,10 +211,12 @@ function normalizeHistoricalEvent(event, sportKey, config, tournament) {
       ""
     ),
 
-    home: String(event?.homeTeamName || ""),
-    away: String(event?.awayTeamName || ""),
+    home,
+    away,
 
-    kickoff: Number(event?.estimateStartTime || 0),
+    kickoff,
+    kickoffDate,
+    kickoffField: kickoffData.kickoffField,
 
     status: event?.status ?? null,
     matchStatus: event?.matchStatus ?? null,
@@ -145,6 +235,53 @@ function normalizeHistoricalEvent(event, sportKey, config, tournament) {
     source: "sportybet_gh",
     raw: event
   };
+}
+
+function createDiagnostics() {
+  return {
+    eventRowsReceived: 0,
+    recordsWithEventId: 0,
+    recordsWithoutEventId: 0,
+    missingHomeTeam: 0,
+    missingAwayTeam: 0,
+    missingBothTeams: 0,
+    missingKickoff: 0,
+    validKickoff: 0,
+    kickoffOutsideRequestedDate: 0,
+    validFixtureRows: 0
+  };
+}
+
+function inspectHistoricalRecord(record, date, diagnostics) {
+  const hasHome = Boolean(record.home);
+  const hasAway = Boolean(record.away);
+  const hasKickoff = Number.isFinite(record.kickoff);
+
+  if (!hasHome) diagnostics.missingHomeTeam++;
+  if (!hasAway) diagnostics.missingAwayTeam++;
+
+  if (!hasHome && !hasAway) {
+    diagnostics.missingBothTeams++;
+  }
+
+  if (!hasKickoff) {
+    diagnostics.missingKickoff++;
+  } else {
+    diagnostics.validKickoff++;
+
+    if (record.kickoffDate !== date) {
+      diagnostics.kickoffOutsideRequestedDate++;
+    }
+  }
+
+  if (
+    hasHome &&
+    hasAway &&
+    hasKickoff &&
+    record.kickoffDate === date
+  ) {
+    diagnostics.validFixtureRows++;
+  }
 }
 
 async function fetchBatch(config, date, cursor) {
@@ -217,6 +354,7 @@ async function fetchSportHistory(sportKey, date) {
 
   const eventsById = new Map();
   const batches = [];
+  const diagnostics = createDiagnostics();
 
   let cursor = "";
   let batchesCompleted = 0;
@@ -251,6 +389,7 @@ async function fetchSportHistory(sportKey, date) {
 
       for (const event of tournamentEvents) {
         eventRows++;
+        diagnostics.eventRowsReceived++;
 
         const normalized = normalizeHistoricalEvent(
           event,
@@ -259,12 +398,24 @@ async function fetchSportHistory(sportKey, date) {
           tournament
         );
 
-        if (!normalized) continue;
+        if (!normalized) {
+          diagnostics.recordsWithoutEventId++;
+          continue;
+        }
+
+        diagnostics.recordsWithEventId++;
+
+        inspectHistoricalRecord(
+          normalized,
+          date,
+          diagnostics
+        );
 
         if (eventsById.has(normalized.eventId)) {
           duplicates++;
         }
 
+        // The latest copy of an event ID replaces an older copy.
         eventsById.set(normalized.eventId, normalized);
       }
     }
@@ -314,16 +465,16 @@ async function fetchSportHistory(sportKey, date) {
     date,
     batchesCompleted,
     paginationComplete,
-    totalEventRows: batches.reduce(
-      (sum, batch) => sum + batch.eventRows,
+
+    totalEventRows: diagnostics.eventRowsReceived,
+    uniqueEventIds: eventsById.size,
+
+    duplicateEventRows: batches.reduce(
+      (sum, batch) => sum + batch.duplicateRows,
       0
     ),
-    uniqueEventIds: eventsById.size,
-    duplicateEventRows:
-      batches.reduce(
-        (sum, batch) => sum + batch.duplicateRows,
-        0
-      ),
+
+    diagnostics,
     batches,
     events: Array.from(eventsById.values())
   };
@@ -364,10 +515,14 @@ async function saveSportArchive(store, result) {
     sportName: result.sportName,
     sportId: result.sportId,
     categoryId: result.categoryId,
+
     savedAt,
     savedAtISO: new Date(savedAt).toISOString(),
+
     paginationComplete: true,
     totalUniqueEvents: merged.size,
+
+    diagnostics: result.diagnostics,
     events: Array.from(merged.values())
   };
 
@@ -449,7 +604,8 @@ export const handler = async event => {
           duplicateEventRows: result.duplicateEventRows,
           savedEvents: saved.savedEvents,
           savedAtISO: saved.savedAtISO,
-          storageKey: saved.key
+          storageKey: saved.key,
+          diagnostics: result.diagnostics
         });
 
       } catch (error) {
