@@ -2,8 +2,8 @@
 const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-const SPORT_ID = "sr:sport:4";
-const SPORT_NAME = "Ice Hockey";
+const SPORT_ID = "sr:sport:3";
+const SPORT_NAME = "Baseball";
 const MAX_BATCHES = 20;
 const DELAY_MS = 500;
 
@@ -65,7 +65,7 @@ export default async (request) => {
       if (!response.ok || body.bizCode !== 10000) {
         return Response.json({
           ok: false,
-          test: "SportyBet Ghana historical ice hockey results",
+          test: "SportyBet Ghana historical baseball results",
           sport: SPORT_NAME,
           sportId: SPORT_ID,
           date,
@@ -171,7 +171,7 @@ export default async (request) => {
 
     return Response.json({
       ok: true,
-      test: "SportyBet Ghana historical ice hockey results",
+      test: "SportyBet Ghana historical baseball results",
       sport: SPORT_NAME,
       sportId: SPORT_ID,
       date,
@@ -189,7 +189,7 @@ export default async (request) => {
     return Response.json(
       {
         ok: false,
-        test: "SportyBet Ghana historical ice hockey results",
+        test: "SportyBet Ghana historical baseball results",
         error: error.message
       },
       { status: 500 }
