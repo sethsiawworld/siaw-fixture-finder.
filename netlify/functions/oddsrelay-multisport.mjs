@@ -56,7 +56,6 @@ function compareFixtures(fixtures) {
 
     diagnostics.sameSportDateKickoffGroups++;
 
-    // Sort valid kickoff timestamps.
     const sorted = group
       .filter(fixture =>
         Number.isFinite(Number(fixture.kickoff))
@@ -79,14 +78,12 @@ function compareFixtures(fixtures) {
         const kickoffDifferenceMs =
           secondKickoff - firstKickoff;
 
-        // Sorted timestamps allow us to stop here.
         if (
           kickoffDifferenceMs >
           MAX_KICKOFF_DIFFERENCE_MS
         ) {
           diagnostics.rejectedKickoffDifference +=
             sorted.length - j;
-
           break;
         }
 
@@ -109,7 +106,6 @@ function compareFixtures(fixtures) {
 
         if (seen.has(pairKey)) continue;
 
-        // Competition must match.
         if (!sameCompetition(first, second)) {
           diagnostics.rejectedCompetition++;
 
@@ -130,7 +126,6 @@ function compareFixtures(fixtures) {
 
         diagnostics.sameKickoffCandidatePairs++;
 
-        // Home-to-home and away-to-away only.
         const home = compareTeamNames(
           first.home,
           second.home,
@@ -176,7 +171,6 @@ function compareFixtures(fixtures) {
             ? `Kickoff times are ${timeDifferenceText}.`
             : `WARNING: Kickoff times are ${timeDifferenceText}. Manual time confirmation is required.`;
 
-        // Preserve existing minimum similarity thresholds.
         if (
           !exactNames &&
           (
@@ -265,7 +259,6 @@ function compareFixtures(fixtures) {
           continue;
         }
 
-        // 5–15 minutes: review only.
         if (!strongKickoffMatch) {
           diagnostics.acceptedReview++;
           diagnostics.acceptedTimeDriftReview++;
