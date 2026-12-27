@@ -1,198 +1,225 @@
 
-const BASE_URL =
+const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-function jsonResponse(statusCode, body) {
+function response(statusCode, body) {
   return {
     statusCode,
     headers: {
-      "Content-Type": "application/json; charset=utf-8",
+      "Content-Type": "application/json",
       "Cache-Control": "no-store"
     },
     body: JSON.stringify(body, null, 2)
   };
 }
 
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-
-  const date = new Date(`${value}T00:00:00.000Z`);
-
-  return (
-    Number.isFinite(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
-  );
-}
-
-function inspectResults(data) {
+function getEvents(data) {
   const tournaments = Array.isArray(data?.tournaments)
     ? data.tournaments
     : [];
 
-  const samples = [];
-  let eventCount = 0;
+  return tournaments.flatMap(t =>
+    (Array.isArray(t.events) ? t.events : []).map(e => ({
+      eventId: e.eventId ?? null,
+      gameId: e.gameId ?? null,
+      home: e.homeTeamName ?? null,
+      away: e.awayTeamName ?? null,
+      status: e.status ?? null,
+      matchStatus: e.matchStatus ?? null,
+      setScore: e.setScore ?? null,
+      gameScore: e.gameScore ?? null,
+      regularTimeScore: e.regularTimeScore ?? null,
+      tournamentId: t.id ?? null,
+      tournamentName: t.name ?? null
+    }))
+  );
+}
 
-  for (const tournament of tournaments) {
-    const events = Array.isArray(tournament?.events)
-      ? tournament.events
-      : [];
+async function requestResults(date, lastId) {
+  const startTime = Date.parse(`${date}T00:00:00.000Z`);
+  const endTime = Date.parse(`${date}T23:59:59.999Z`);
 
-    eventCount += events.length;
+  const params = new URLSearchParams({
+    count: "20",
+    lastId,
+    sportId: "sr:sport:1",
+    startTime: String(startTime),
+    endTime: String(endTime),
+    OperId: "2",
+    _t: String(Date.now())
+  });
 
-    for (const event of events) {
-      if (samples.length >= 8) break;
+  const url = `${ENDPOINT}?${params}`;
 
-      samples.push({
-        eventId: event.eventId ?? null,
-        gameId: event.gameId ?? null,
-        homeTeamName: event.homeTeamName ?? null,
-        awayTeamName: event.awayTeamName ?? null,
-        estimateStartTime: event.estimateStartTime ?? null,
-        status: event.status ?? null,
-        matchStatus: event.matchStatus ?? null,
-        homeScore: event.homeScore ?? null,
-        awayScore: event.awayScore ?? null,
-        setScore: event.setScore ?? null,
-        tournamentId:
-          event?.sport?.category?.tournament?.id ??
-          tournament?.id ??
-          null,
-        tournamentName:
-          event?.sport?.category?.tournament?.name ??
-          tournament?.name ??
-          null,
-        eventFields: Object.keys(event)
-      });
-    }
+  const res = await fetch(url, {
+    headers: {
+      Accept: "application/json, text/plain, */*",
+      Origin: "https://www.sportybet.com",
+      Referer: "https://www.sportybet.com/gh/"
+    },
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const text = await res.text();
+
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error(
+      `HTTP ${res.status}: response was not JSON: ${text.slice(0, 500)}`
+    );
   }
 
   return {
-    tournamentCount: tournaments.length,
-    eventCount,
-    tournamentSamples: tournaments.slice(0, 8).map(t => ({
-      id: t.id ?? null,
-      name: t.name ?? null,
-      eventCount: Array.isArray(t.events)
-        ? t.events.length
-        : 0,
-      fields: Object.keys(t)
-    })),
-    eventSamples: samples
+    httpStatus: res.status,
+    bizCode: payload?.bizCode ?? null,
+    message: payload?.message ?? null,
+    data: payload?.data ?? {},
+    url
   };
 }
 
 export const handler = async event => {
   if (event.httpMethod !== "GET") {
-    return jsonResponse(405, {
-      ok: false,
-      error: "Use GET."
-    });
+    return response(405, { ok: false, error: "Use GET." });
   }
 
-  const params = event.queryStringParameters || {};
-
-  const date = String(params.date || "");
-  const sportId = String(
-    params.sportId || "sr:sport:1"
+  const date = String(
+    event.queryStringParameters?.date || ""
   );
 
-  if (!validDate(date)) {
-    return jsonResponse(400, {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return response(400, {
       ok: false,
-      error: "Supply a valid date, for example ?date=2026-12-26"
+      error: "Supply date=YYYY-MM-DD."
     });
   }
-
-  const startTime = Date.parse(
-    `${date}T00:00:00.000Z`
-  );
-
-  const endTime = Date.parse(
-    `${date}T23:59:59.999Z`
-  );
-
-  const query = new URLSearchParams({
-    count: "20",
-    lastId: "",
-    sportId,
-    startTime: String(startTime),
-    endTime: String(endTime),
-    _t: String(Date.now())
-  });
-
-  const requestUrl = `${BASE_URL}?${query.toString()}`;
 
   try {
-    const response = await fetch(requestUrl, {
-      method: "GET",
-      headers: {
-        "Accept": "application/json, text/plain, */*",
-        "Origin": "https://www.sportybet.com",
-        "Referer": "https://www.sportybet.com/gh/"
-      },
-      signal: AbortSignal.timeout(20000)
-    });
+    // Request the first batch using the documented Results-page
+    // operation identifier.
+    const first = await requestResults(date, "");
 
-    const responseText = await response.text();
-
-    let payload;
-
-    try {
-      payload = JSON.parse(responseText);
-    } catch {
-      return jsonResponse(200, {
+    if (
+      first.httpStatus !== 200 ||
+      first.bizCode !== 10000
+    ) {
+      return response(200, {
         ok: false,
-        test: "SportyBet eventResultList",
-        date,
-        sportId,
-        httpStatus: response.status,
-        contentType: response.headers.get("content-type"),
-        responsePreview: responseText.slice(0, 1500),
-        error: "Response was not valid JSON."
+        stage: "first batch",
+        httpStatus: first.httpStatus,
+        bizCode: first.bizCode,
+        message: first.message
       });
     }
 
-    const data = payload?.data || {};
+    const firstTournaments = Array.isArray(
+      first.data.tournaments
+    ) ? first.data.tournaments : [];
 
-    return jsonResponse(200, {
-      ok: response.ok,
-      test: "SportyBet Ghana eventResultList",
+    const firstEvents = getEvents(first.data);
+
+    if (firstTournaments.length === 0) {
+      return response(200, {
+        ok: true,
+        date,
+        message: "First request returned no tournament groups.",
+        moreEvents: first.data.moreEvents ?? null
+      });
+    }
+
+    // Test the last tournament ID as the continuation cursor.
+    const cursorTournament =
+      firstTournaments[firstTournaments.length - 1];
+
+    const cursor = String(cursorTournament.id || "");
+
+    if (!cursor) {
+      return response(200, {
+        ok: false,
+        error: "Last tournament did not contain an ID.",
+        firstTournamentCount: firstTournaments.length
+      });
+    }
+
+    const second = await requestResults(date, cursor);
+
+    const secondEvents = getEvents(second.data);
+
+    const firstIds = new Set(
+      firstEvents.map(e => e.eventId).filter(Boolean)
+    );
+
+    const secondIds = secondEvents
+      .map(e => e.eventId)
+      .filter(Boolean);
+
+    const overlap = secondIds.filter(id =>
+      firstIds.has(id)
+    );
+
+    return response(200, {
+      ok: true,
+      test: "SportyBet results tournament cursor",
       date,
-      timezone: "Africa/Accra (UTC+0)",
-      sportId,
-      httpStatus: response.status,
-      bizCode: payload?.bizCode ?? null,
-      message: payload?.message ?? null,
+      operationIdentifier: 2,
 
-      responseKeys: Object.keys(payload || {}),
-      dataKeys: Object.keys(data || {}),
+      firstBatch: {
+        httpStatus: first.httpStatus,
+        bizCode: first.bizCode,
+        tournamentCount: firstTournaments.length,
+        eventCount: firstEvents.length,
+        moreEvents: first.data.moreEvents ?? null,
+        firstEventIds: firstEvents.slice(0, 5).map(e => e.eventId),
+        lastEventIds: firstEvents.slice(-5).map(e => e.eventId),
+        lastTournament: {
+          id: cursorTournament.id ?? null,
+          name: cursorTournament.name ?? null,
+          categoryId: cursorTournament.categoryId ?? null,
+          categoryName: cursorTournament.categoryName ?? null
+        },
+        scoreSamples: firstEvents.slice(0, 5)
+      },
 
-      moreEvents: data.moreEvents ?? null,
+      secondBatch: {
+        cursorUsed: cursor,
+        httpStatus: second.httpStatus,
+        bizCode: second.bizCode,
+        message: second.message,
+        tournamentCount: Array.isArray(second.data.tournaments)
+          ? second.data.tournaments.length
+          : 0,
+        eventCount: secondEvents.length,
+        moreEvents: second.data.moreEvents ?? null,
+        eventIds: secondIds.slice(0, 15)
+      },
 
-      paginationFields: Object.fromEntries(
-        Object.entries(data).filter(([key]) =>
-          /cursor|last|next|page|more|count|total/i.test(key)
-        )
-      ),
+      comparison: {
+        firstBatchUniqueEventIds: firstIds.size,
+        secondBatchUniqueEventIds: new Set(secondIds).size,
+        overlappingEventIds: overlap.length,
+        appearsToAdvance:
+          secondEvents.length > 0 &&
+          overlap.length < secondIds.length
+      },
 
-      ...inspectResults(data),
-
-      request: {
-        method: "GET",
-        endpoint: BASE_URL,
-        count: 20,
-        lastId: "",
-        startTime,
-        endTime
-      }
+      nextTournamentSamples: (
+        Array.isArray(second.data.tournaments)
+          ? second.data.tournaments
+          : []
+      ).slice(0, 5).map(t => ({
+        id: t.id ?? null,
+        name: t.name ?? null,
+        eventCount: Array.isArray(t.events)
+          ? t.events.length
+          : 0
+      }))
     });
 
   } catch (error) {
-    return jsonResponse(502, {
+    return response(502, {
       ok: false,
-      test: "SportyBet Ghana eventResultList",
-      date,
-      sportId,
       error: error?.message || String(error)
     });
   }
