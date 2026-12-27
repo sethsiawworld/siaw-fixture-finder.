@@ -2,7 +2,7 @@
 const ENDPOINT =
   "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
 
-const MAX_BATCHES = 5;
+const MAX_BATCHES = 20;
 const DELAY_MS = 500;
 
 const sleep = ms =>
@@ -91,7 +91,7 @@ export const handler = async event => {
         stoppedReason = "Request failed.";
         batches.push({
           batch: number,
-          cursorUsed: cursor,
+          cursorUsed: cursor || "(initial request)",
           httpStatus: result.httpStatus,
           bizCode: result.bizCode,
           message: result.message
