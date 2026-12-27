@@ -28,6 +28,14 @@ const HISTORY_DAYS_FUTURE = 7;
 
 const DIAGNOSTIC_SAMPLE_LIMIT = 50;
 
+const REFERENCE_DATE = "2026-12-24";
+const REFERENCE_SPORT = "basketball";
+
+const REFERENCE_GAMES = [
+  { gameId: "37241", home: "Al Khewaildia", away: "Modar" },
+  { gameId: "16520", home: "AL Khowaidliyah", away: "Muhdar" }
+];
+
 const SPORT_NAMES = {
   football: "Football",
   basketball: "Basketball",
@@ -45,7 +53,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let cataloguePromise = null;
 
 /* -------------------------------------------------------
-   GENERAL NORMALIZATION
+   GENERAL HELPERS
 ------------------------------------------------------- */
 
 function normalize(value) {
@@ -62,42 +70,122 @@ function normalize(value) {
 function getDate(timestamp) {
   const date = new Date(Number(timestamp));
 
-  if (!Number.isFinite(date.getTime())) {
-    return null;
+  return Number.isFinite(date.getTime())
+    ? date.toISOString().slice(0, 10)
+    : null;
+}
+
+function validDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+
+  return (
+    Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+function jsonResponse(statusCode, body) {
+  return {
+    statusCode,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    },
+    body: JSON.stringify(body)
+  };
+}
+
+function sortFixturesByKickoff(fixtures) {
+  return [...fixtures].sort((a, b) => {
+    const difference =
+      Number(a.kickoff || 0) - Number(b.kickoff || 0);
+
+    if (difference !== 0) return difference;
+
+    const leagueDifference = String(a.league || "")
+      .localeCompare(String(b.league || ""));
+
+    if (leagueDifference !== 0) return leagueDifference;
+
+    return String(a.home || "").localeCompare(String(b.home || ""));
+  });
+}
+
+function uniqueByEventId(events) {
+  const seen = new Set();
+  const unique = [];
+  let duplicatesRemoved = 0;
+
+  for (const event of events) {
+    const id = String(event?.eventId || "");
+
+    if (!id || seen.has(id)) {
+      duplicatesRemoved++;
+      continue;
+    }
+
+    seen.add(id);
+    unique.push(event);
   }
 
+  return { events: unique, duplicatesRemoved };
+}
+
+function shiftDate(dateString, days) {
+  const date = new Date(`${dateString}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
 
-function getEventSport(event) {
-  const sport = event?.sport || {};
-  const category = sport?.category || {};
+function getHistoryDateRange() {
+  const today = new Date().toISOString().slice(0, 10);
 
   return {
-    name: String(sport.name || ""),
-    category: String(category.name || ""),
-    competition: String(
-      category?.tournament?.name ||
-      event?.tournament?.name ||
-      ""
-    ),
-    country: String(
-      category?.country?.name ||
-      category?.tournament?.country?.name ||
-      event?.country?.name ||
-      ""
-    ),
-    leagueId: String(
-      category?.tournament?.id ||
-      event?.tournament?.id ||
-      ""
-    )
+    today,
+    earliest: shiftDate(today, -HISTORY_DAYS_PAST),
+    latest: shiftDate(today, HISTORY_DAYS_FUTURE)
   };
+}
+
+function isWithinHistoryWindow(date, range) {
+  return (
+    typeof date === "string" &&
+    date >= range.earliest &&
+    date <= range.latest
+  );
 }
 
 /* -------------------------------------------------------
    SPORT CLASSIFICATION
 ------------------------------------------------------- */
+
+function getEventSport(event) {
+  const sport = event?.sport || {};
+  const category = sport?.category || {};
+  const tournament =
+    category?.tournament ||
+    event?.tournament ||
+    {};
+
+  const country =
+    category?.country ||
+    tournament?.country ||
+    event?.country ||
+    {};
+
+  return {
+    name: String(sport.name || ""),
+    category: String(category.name || ""),
+    competition: String(tournament.name || ""),
+    country: String(
+      country?.name ||
+      (typeof country === "string" ? country : "")
+    ),
+    leagueId: String(tournament.id || "")
+  };
+}
 
 function classifySport(event) {
   const info = getEventSport(event);
@@ -111,9 +199,8 @@ function classifySport(event) {
   }
 
   const simulated =
-    /\b(simulated reality|srl|virtual|simulated|nextgen e basket|esportsbattle)\b/.test(
-      `${raw} ${competition}`
-    );
+    /\b(simulated reality|srl|virtual|simulated|nextgen e basket|esportsbattle)\b/
+      .test(`${raw} ${competition}`);
 
   let sport = null;
 
@@ -128,14 +215,14 @@ function classifySport(event) {
   } else if (/\b(ice hockey|hockey)\b/.test(raw)) {
     sport = "ice_hockey";
   } else if (/\b(rugby)\b/.test(raw)) {
-    const rugbyText = `${raw} ${competition}`;
+    const text = `${raw} ${competition}`;
 
     if (
-      /\b(rugby league|super league|nrl|rugby league world cup)\b/.test(rugbyText)
+      /\b(rugby league|super league|nrl|rugby league world cup)\b/.test(text)
     ) {
       sport = "rugby_league";
     } else if (
-      /\b(rugby union|six nations|premiership rugby|rugby championship|urc|united rugby championship)\b/.test(rugbyText)
+      /\b(rugby union|six nations|premiership rugby|rugby championship|urc|united rugby championship)\b/.test(text)
     ) {
       sport = "rugby_union";
     }
@@ -145,9 +232,7 @@ function classifySport(event) {
     sport = "football";
   }
 
-  if (!sport) {
-    return { type: "other", sport: null };
-  }
+  if (!sport) return { type: "other", sport: null };
 
   return {
     type: simulated ? "simulated" : "real",
@@ -170,100 +255,55 @@ function normalizeEvent(event) {
   }
 
   const date = getDate(kickoff);
-
   if (!date) return null;
+
+  const league = info.competition || info.category || "Competition unavailable";
 
   return {
     id: String(event.eventId),
     eventId: String(event.eventId),
     gameId: String(event.gameId || ""),
+
     bookmaker: "sportybet_gh",
     bookmaker_name: "SportyBet Ghana",
+
     sport: classification.sport,
     sport_name: SPORT_NAMES[classification.sport] || info.name,
     fixture_type: classification.type,
+
     home: String(event.homeTeamName),
     away: String(event.awayTeamName),
-    league: info.competition || info.category || "Competition unavailable",
-    country: info.country || "",
+
+    league,
+    country: info.country,
     league_id: info.leagueId,
     league_certainty: info.leagueId
       ? "SportyBet catalogue ID"
       : "Catalogue name only",
+
     kickoff,
     date,
+
     match_status: event.matchStatus ?? null,
+
     home_normalized: normalize(event.homeTeamName),
     away_normalized: normalize(event.awayTeamName),
-    league_normalized: normalize(
-      info.competition || info.category
-    )
-  };
-}
-
-function uniqueByEventId(events) {
-  const seen = new Set();
-  const unique = [];
-  let duplicatesRemoved = 0;
-
-  for (const event of events) {
-    const id = String(event.eventId || "");
-
-    if (!id || seen.has(id)) {
-      duplicatesRemoved++;
-      continue;
-    }
-
-    seen.add(id);
-    unique.push(event);
-  }
-
-  return {
-    events: unique,
-    duplicatesRemoved
+    league_normalized: normalize(league)
   };
 }
 
 /* -------------------------------------------------------
-   FIXTURE SORTING
-------------------------------------------------------- */
-
-// Ghana uses UTC+0. Sorting by the original kickoff timestamp
-// therefore gives the correct Ghana playing order.
-
-function sortFixturesByKickoff(fixtures) {
-  return [...fixtures].sort((a, b) => {
-    const timeDifference =
-      Number(a.kickoff || 0) - Number(b.kickoff || 0);
-
-    if (timeDifference !== 0) {
-      return timeDifference;
-    }
-
-    const leagueDifference = String(a.league || "")
-      .localeCompare(String(b.league || ""));
-
-    if (leagueDifference !== 0) {
-      return leagueDifference;
-    }
-
-    return String(a.home || "")
-      .localeCompare(String(b.home || ""));
-  });
-}
-
-/* -------------------------------------------------------
-   SPORTYBET LIVE CATALOGUE
+   LIVE SPORTYBET CATALOGUE
 ------------------------------------------------------- */
 
 async function fetchPage(pageNum) {
   const response = await fetch(SPORTYBET_URL, {
     method: "POST",
     headers: {
-      "Accept": "application/json, text/plain, */*",
+      Accept: "application/json, text/plain, */*",
       "Content-Type": "application/json",
-      "Origin": "https://www.sportybet.com",
-      "Referer": "https://www.sportybet.com/gh/m/",
+      Origin: "https://www.sportybet.com",
+      Referer: "https://www.sportybet.com/gh/m/",
       "User-Agent":
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
     },
@@ -276,7 +316,6 @@ async function fetchPage(pageNum) {
   });
 
   const text = await response.text();
-
   let data;
 
   try {
@@ -308,9 +347,7 @@ async function fetchPage(pageNum) {
       throw error;
     }
 
-    throw new Error(
-      `SportyBet catalogue error ${code}: ${message}`
-    );
+    throw new Error(`SportyBet catalogue error ${code}: ${message}`);
   }
 
   return data?.data || {};
@@ -322,9 +359,7 @@ async function fetchCatalogue() {
   let paginationComplete = false;
 
   for (let page = 1; page <= MAX_PAGES; page++) {
-    if (page > 1) {
-      await sleep(PAGE_DELAY_MS);
-    }
+    if (page > 1) await sleep(PAGE_DELAY_MS);
 
     const data = await fetchPage(page);
     pagesLoaded++;
@@ -334,16 +369,13 @@ async function fetchCatalogue() {
       : [];
 
     for (const tournament of tournaments) {
-      const tournamentEvents = Array.isArray(tournament.events)
+      const events = Array.isArray(tournament?.events)
         ? tournament.events
         : [];
 
-      for (const event of tournamentEvents) {
+      for (const event of events) {
         const fixture = normalizeEvent(event);
-
-        if (fixture) {
-          rawEvents.push(fixture);
-        }
+        if (fixture) rawEvents.push(fixture);
       }
     }
 
@@ -376,9 +408,7 @@ async function fetchCatalogue() {
 
 async function readSavedCatalogue(store) {
   try {
-    return await store.get(CACHE_KEY, {
-      type: "json"
-    });
+    return await store.get(CACHE_KEY, { type: "json" });
   } catch {
     return null;
   }
@@ -386,10 +416,7 @@ async function readSavedCatalogue(store) {
 
 async function readCooldown(store) {
   try {
-    const value = await store.get(COOLDOWN_KEY, {
-      type: "json"
-    });
-
+    const value = await store.get(COOLDOWN_KEY, { type: "json" });
     return Number(value?.until || 0);
   } catch {
     return 0;
@@ -400,10 +427,7 @@ async function saveCooldown(store, until) {
   try {
     await store.setJSON(COOLDOWN_KEY, { until });
   } catch (error) {
-    console.error(
-      "Could not save SportyBet cooldown:",
-      error?.message
-    );
+    console.error("Could not save SportyBet cooldown:", error?.message);
   }
 }
 
@@ -411,16 +435,12 @@ async function clearCooldown(store) {
   try {
     await store.delete(COOLDOWN_KEY);
   } catch (error) {
-    console.error(
-      "Could not clear SportyBet cooldown:",
-      error?.message
-    );
+    console.error("Could not clear SportyBet cooldown:", error?.message);
   }
 }
 
 async function saveCatalogue(store, catalogue) {
   const savedAt = Date.now();
-
   const record = {
     ...catalogue,
     savedAt,
@@ -428,15 +448,11 @@ async function saveCatalogue(store, catalogue) {
   };
 
   await store.setJSON(CACHE_KEY, record);
-
   return record;
 }
 
 function catalogueResult(record, cacheStatus, warning = null) {
-  const ageMs = Math.max(
-    0,
-    Date.now() - Number(record.savedAt || 0)
-  );
+  const ageMs = Math.max(0, Date.now() - Number(record.savedAt || 0));
 
   return {
     catalogue: record,
@@ -448,10 +464,8 @@ function catalogueResult(record, cacheStatus, warning = null) {
 
 async function loadCatalogue() {
   const store = getStore(STORE_NAME);
-
   const saved = await readSavedCatalogue(store);
   const now = Date.now();
-
   const savedAt = Number(saved?.savedAt || 0);
 
   const hasSavedCatalogue =
@@ -460,10 +474,7 @@ async function loadCatalogue() {
     saved.paginationComplete === true &&
     savedAt > 0;
 
-  if (
-    hasSavedCatalogue &&
-    now - savedAt < CACHE_TTL_MS
-  ) {
+  if (hasSavedCatalogue && now - savedAt < CACHE_TTL_MS) {
     return catalogueResult(saved, "cached");
   }
 
@@ -483,9 +494,7 @@ async function loadCatalogue() {
     );
   }
 
-  if (cataloguePromise) {
-    return await cataloguePromise;
-  }
+  if (cataloguePromise) return await cataloguePromise;
 
   cataloguePromise = (async () => {
     try {
@@ -526,37 +535,9 @@ async function loadCatalogue() {
    ROLLING HISTORICAL FIXTURE ARCHIVE
 ------------------------------------------------------- */
 
-function shiftDate(dateString, days) {
-  const date = new Date(`${dateString}T00:00:00.000Z`);
-
-  date.setUTCDate(date.getUTCDate() + days);
-
-  return date.toISOString().slice(0, 10);
-}
-
-function getHistoryDateRange() {
-  const today = new Date().toISOString().slice(0, 10);
-
-  return {
-    today,
-    earliest: shiftDate(today, -HISTORY_DAYS_PAST),
-    latest: shiftDate(today, HISTORY_DAYS_FUTURE)
-  };
-}
-
-function isWithinHistoryWindow(date, range) {
-  return (
-    typeof date === "string" &&
-    date >= range.earliest &&
-    date <= range.latest
-  );
-}
-
 async function readHistory(store) {
   try {
-    const history = await store.get(HISTORY_KEY, {
-      type: "json"
-    });
+    const history = await store.get(HISTORY_KEY, { type: "json" });
 
     if (
       history &&
@@ -566,23 +547,16 @@ async function readHistory(store) {
     ) {
       return history;
     }
-
-    return {
-      savedAt: 0,
-      dates: {}
-    };
   } catch {
-    return {
-      savedAt: 0,
-      dates: {}
-    };
+    // A missing rolling archive is an empty archive.
   }
+
+  return { savedAt: 0, dates: {} };
 }
 
 async function updateHistory(store, observedEvents) {
   const range = getHistoryDateRange();
   const history = await readHistory(store);
-
   const dates = history.dates || {};
 
   for (const date of Object.keys(dates)) {
@@ -595,10 +569,7 @@ async function updateHistory(store, observedEvents) {
 
   for (const fixture of observedEvents) {
     if (!fixture?.date || !fixture?.eventId) continue;
-
-    if (!isWithinHistoryWindow(fixture.date, range)) {
-      continue;
-    }
+    if (!isWithinHistoryWindow(fixture.date, range)) continue;
 
     if (!eventsByDate.has(fixture.date)) {
       eventsByDate.set(fixture.date, []);
@@ -608,12 +579,7 @@ async function updateHistory(store, observedEvents) {
   }
 
   for (const [date, newEvents] of eventsByDate) {
-    const bucket = dates[date] || {
-      savedAt: 0,
-      savedAtISO: null,
-      events: []
-    };
-
+    const bucket = dates[date] || { events: [] };
     const merged = new Map();
 
     for (const item of Array.isArray(bucket.events) ? bucket.events : []) {
@@ -646,7 +612,6 @@ async function updateHistory(store, observedEvents) {
   };
 
   await store.setJSON(HISTORY_KEY, record);
-
   return record;
 }
 
@@ -686,12 +651,11 @@ function getSiteOrigin(event) {
     try {
       return new URL(value).origin;
     } catch {
-      // Try the next available URL.
+      // Try the next address.
     }
   }
 
   const headers = event?.headers || {};
-
   const host =
     headers["x-forwarded-host"] ||
     headers["X-Forwarded-Host"] ||
@@ -767,12 +731,7 @@ async function readHistoricalArchives(
     }
   }
 
-  return {
-    found,
-    missing,
-    empty,
-    errors
-  };
+  return { found, missing, empty, errors };
 }
 
 async function refreshHistoricalArchives(event, date, sports) {
@@ -781,32 +740,24 @@ async function refreshHistoricalArchives(event, date, sports) {
       attempted: false,
       succeeded: false,
       status: "not_needed",
-      message: null
+      message: null,
+      response: null
     };
   }
 
   const origin = getSiteOrigin(event);
-
-  const url = new URL(
-    HISTORICAL_FUNCTION_PATH,
-    origin
-  );
+  const url = new URL(HISTORICAL_FUNCTION_PATH, origin);
 
   url.searchParams.set("date", date);
   url.searchParams.set("sports", sports.join(","));
 
   const response = await fetch(url.toString(), {
     method: "GET",
-    headers: {
-      "Accept": "application/json"
-    },
-    signal: AbortSignal.timeout(
-      HISTORICAL_REFRESH_TIMEOUT_MS
-    )
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(HISTORICAL_REFRESH_TIMEOUT_MS)
   });
 
   const text = await response.text();
-
   let data;
 
   try {
@@ -817,12 +768,40 @@ async function refreshHistoricalArchives(event, date, sports) {
     );
   }
 
-  if (!response.ok || data?.ok === false) {
+  if (!response.ok) {
     throw new Error(
       data?.error ||
       data?.message ||
       `Historical refresh failed with HTTP ${response.status}.`
     );
+  }
+
+  // HTTP 207 is a partial-success response. It is not a total failure.
+  const successfulSports = Number(data?.successfulSports || 0);
+  const failedSports = Number(data?.failedSports || 0);
+
+  if (data?.ok === false && successfulSports === 0 && failedSports > 0) {
+    return {
+      attempted: true,
+      succeeded: false,
+      status: "failed",
+      message: Array.isArray(data.errors)
+        ? data.errors.map(item => `${item.sport}: ${item.error}`).join("; ")
+        : "All requested historical sports failed.",
+      response: data
+    };
+  }
+
+  if (failedSports > 0 || data?.ok === false) {
+    return {
+      attempted: true,
+      succeeded: successfulSports > 0,
+      status: successfulSports > 0 ? "partial" : "failed",
+      message: Array.isArray(data.errors)
+        ? data.errors.map(item => `${item.sport}: ${item.error}`).join("; ")
+        : "Historical refresh was only partially successful.",
+      response: data
+    };
   }
 
   return {
@@ -874,12 +853,9 @@ function normalizeHistoricalEvent(event, selectedSport, date) {
     !eventId ||
     !home ||
     !away ||
-    !Number.isFinite(kickoff)
+    !Number.isFinite(kickoff) ||
+    getDate(kickoff) !== date
   ) {
-    return null;
-  }
-
-  if (getDate(kickoff) !== date) {
     return null;
   }
 
@@ -887,15 +863,13 @@ function normalizeHistoricalEvent(event, selectedSport, date) {
     event?.competition || "Competition unavailable"
   );
 
-  const fixtureType = classifyHistoricalFixture(
-    event,
-    selectedSport
-  );
+  const fixtureType = classifyHistoricalFixture(event, selectedSport);
 
   return {
     id: eventId,
     eventId,
     gameId: String(event?.gameId || ""),
+
     bookmaker: "sportybet_gh",
     bookmaker_name: "SportyBet Ghana",
 
@@ -907,11 +881,13 @@ function normalizeHistoricalEvent(event, selectedSport, date) {
     away,
     league,
     country: String(event?.country || ""),
+
     league_id: String(
       event?.tournamentId ||
       event?.categoryId ||
       ""
     ),
+
     league_certainty:
       event?.tournamentId || event?.categoryId
         ? "SportyBet historical tournament ID"
@@ -920,28 +896,14 @@ function normalizeHistoricalEvent(event, selectedSport, date) {
     kickoff,
     date,
 
-    match_status:
-      event?.matchStatus ??
-      event?.status ??
-      null,
+    match_status: event?.matchStatus ?? event?.status ?? null,
+    completion_status: event?.completionStatus ?? null,
 
-    completion_status:
-      event?.completionStatus ?? null,
-
-    home_score:
-      event?.homeScore ?? null,
-
-    away_score:
-      event?.awayScore ?? null,
-
-    regular_time_score:
-      event?.regularTimeScore ?? null,
-
-    set_score:
-      event?.setScore ?? null,
-
-    game_score:
-      event?.gameScore ?? null,
+    home_score: event?.homeScore ?? null,
+    away_score: event?.awayScore ?? null,
+    regular_time_score: event?.regularTimeScore ?? null,
+    set_score: event?.setScore ?? null,
+    game_score: event?.gameScore ?? null,
 
     source: "sportybet_gh_historical_archive",
 
@@ -960,6 +922,7 @@ function buildHistoricalFixtures(records, sports, date) {
 
     if (!record) {
       archiveStats[sport] = {
+        archiveRecordFound: false,
         available: false,
         empty: false,
         archivedRows: 0,
@@ -967,7 +930,6 @@ function buildHistoricalFixtures(records, sports, date) {
         invalidRows: 0,
         lastUpdated: null
       };
-
       continue;
     }
 
@@ -979,11 +941,7 @@ function buildHistoricalFixtures(records, sports, date) {
     let validFixtures = 0;
 
     for (const event of events) {
-      const fixture = normalizeHistoricalEvent(
-        event,
-        sport,
-        date
-      );
+      const fixture = normalizeHistoricalEvent(event, sport, date);
 
       if (!fixture) {
         invalidRows++;
@@ -995,15 +953,13 @@ function buildHistoricalFixtures(records, sports, date) {
     }
 
     archiveStats[sport] = {
-      available: true,
+      archiveRecordFound: true,
+      available: validFixtures > 0,
       empty: events.length === 0,
       archivedRows: events.length,
       validFixtures,
       invalidRows,
-      lastUpdated:
-        record.savedAtISO ||
-        record.savedAt ||
-        null
+      lastUpdated: record.savedAtISO || record.savedAt || null
     };
   }
 
@@ -1021,48 +977,22 @@ function buildHistoricalFixtures(records, sports, date) {
 ------------------------------------------------------- */
 
 const CLUB_PREFIXES = new Set([
-  "club",
-  "atletico",
-  "athletico",
-  "association",
-  "football",
-  "soccer",
-  "basketball",
-  "hockey",
-  "rugby",
-  "team",
-  "bc"
+  "club", "atletico", "athletico", "association",
+  "football", "soccer", "basketball", "hockey",
+  "rugby", "team", "bc"
 ]);
 
 const CLUB_SUFFIXES = new Set([
-  "club",
-  "fc",
-  "cf",
-  "sc",
-  "ac",
-  "afc",
-  "bc",
-  "bk",
-  "fk",
-  "sv",
-  "if",
-  "fcf"
+  "club", "fc", "cf", "sc", "ac", "afc",
+  "bc", "bk", "fk", "sv", "if", "fcf"
 ]);
 
 const GENDER_WORDS = new Set([
-  "women",
-  "woman",
-  "female",
-  "ladies",
-  "w"
+  "women", "woman", "female", "ladies", "w"
 ]);
 
 const GEOGRAPHIC_SUFFIXES = new Set([
-  "reykjavik",
-  "cordoba",
-  "de cordoba",
-  "city",
-  "town"
+  "reykjavik", "cordoba", "de cordoba", "city", "town"
 ]);
 
 function competitionIsWomens(competition) {
@@ -1107,10 +1037,7 @@ function coreTeamTokens(name, competition) {
     if (GEOGRAPHIC_SUFFIXES.has(last)) {
       words.pop();
 
-      if (
-        words.length > 1 &&
-        words[words.length - 1] === "de"
-      ) {
+      if (words.length > 1 && words[words.length - 1] === "de") {
         words.pop();
       }
 
@@ -1130,7 +1057,7 @@ function levenshtein(a, b) {
 
   let previous = Array.from(
     { length: b.length + 1 },
-    (_, i) => i
+    (_, index) => index
   );
 
   for (let i = 1; i <= a.length; i++) {
@@ -1157,18 +1084,13 @@ function editSimilarity(a, b) {
   if (a === b) return 1;
 
   const maxLength = Math.max(a.length, b.length);
-
   if (maxLength < 4) return 0;
 
-  return Math.max(
-    0,
-    1 - levenshtein(a, b) / maxLength
-  );
+  return Math.max(0, 1 - levenshtein(a, b) / maxLength);
 }
 
 function phoneticKey(value) {
   let word = normalize(value).replace(/\s+/g, "");
-
   if (!word) return "";
 
   word = word
@@ -1187,9 +1109,7 @@ function phoneticKey(value) {
     .replace(/z/g, "s");
 
   const first = word[0];
-
-  const rest = word
-    .slice(1)
+  const rest = word.slice(1)
     .replace(/[aeiou]/g, "")
     .replace(/(.)\1+/g, "$1");
 
@@ -1200,12 +1120,7 @@ function phoneticSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
 
-  const aa = phoneticKey(a);
-  const bb = phoneticKey(b);
-
-  if (!aa || !bb) return 0;
-
-  return editSimilarity(aa, bb);
+  return editSimilarity(phoneticKey(a), phoneticKey(b));
 }
 
 function tokenSimilarity(a, b) {
@@ -1283,15 +1198,8 @@ function compareTeamNames(firstName, secondName, competition) {
     };
   }
 
-  const abbreviation = abbreviationSimilarity(
-    first,
-    second
-  );
-
-  const coreAbbreviation = abbreviationSimilarity(
-    firstCore,
-    secondCore
-  );
+  const abbreviation = abbreviationSimilarity(first, second);
+  const coreAbbreviation = abbreviationSimilarity(firstCore, secondCore);
 
   const tokenScore = Math.max(
     tokenSimilarity(first, second),
@@ -1299,8 +1207,14 @@ function compareTeamNames(firstName, secondName, competition) {
   );
 
   const compactEdit = Math.max(
-    editSimilarity(fullA.replace(/\s/g, ""), fullB.replace(/\s/g, "")),
-    editSimilarity(coreA.replace(/\s/g, ""), coreB.replace(/\s/g, ""))
+    editSimilarity(
+      fullA.replace(/\s/g, ""),
+      fullB.replace(/\s/g, "")
+    ),
+    editSimilarity(
+      coreA.replace(/\s/g, ""),
+      coreB.replace(/\s/g, "")
+    )
   );
 
   const phonetic = Math.max(
@@ -1411,11 +1325,9 @@ function compareFixtures(fixtures) {
     }
   };
 
-  function addSample(list, item) {
-    if (list.length < DIAGNOSTIC_SAMPLE_LIMIT) {
-      list.push(item);
-    }
-  }
+  const addSample = (list, item) => {
+    if (list.length < DIAGNOSTIC_SAMPLE_LIMIT) list.push(item);
+  };
 
   for (const fixture of fixtures) {
     const exactKey = [
@@ -1424,21 +1336,12 @@ function compareFixtures(fixtures) {
       fixture.kickoff
     ].join("|");
 
-    if (!groups.has(exactKey)) {
-      groups.set(exactKey, []);
-    }
-
+    if (!groups.has(exactKey)) groups.set(exactKey, []);
     groups.get(exactKey).push(fixture);
 
-    const dateKey = [
-      fixture.sport,
-      fixture.date
-    ].join("|");
+    const dateKey = [fixture.sport, fixture.date].join("|");
 
-    if (!dateGroups.has(dateKey)) {
-      dateGroups.set(dateKey, []);
-    }
-
+    if (!dateGroups.has(dateKey)) dateGroups.set(dateKey, []);
     dateGroups.get(dateKey).push(fixture);
   }
 
@@ -1473,18 +1376,17 @@ function compareFixtures(fixtures) {
         if (!sameCompetition(first, second)) {
           diagnostics.rejectedCompetition++;
 
-          addSample(
-            diagnostics.samples.differentCompetition,
-            {
-              first: diagnosticFixture(first),
-              second: diagnosticFixture(second),
-              reason: "Competition identifiers and names did not match."
-            }
-          );
+          addSample(diagnostics.samples.differentCompetition, {
+            first: diagnosticFixture(first),
+            second: diagnosticFixture(second),
+            reason: "Competition identifiers and names did not match."
+          });
 
           continue;
         }
 
+        // Home is compared only with home; away only with away.
+        // Reversed home/away order is never accepted.
         const home = compareTeamNames(
           first.home,
           second.home,
@@ -1497,11 +1399,7 @@ function compareFixtures(fixtures) {
           first.league
         );
 
-        const minimumTeamScore = Math.min(
-          home.score,
-          away.score
-        );
-
+        const minimumTeamScore = Math.min(home.score, away.score);
         const averageScore = (home.score + away.score) / 2;
 
         const exactNames =
@@ -1516,23 +1414,29 @@ function compareFixtures(fixtures) {
             sport: first.sport,
             date: first.date,
             kickoff: first.kickoff,
+
             first: {
               bookmaker: "sportybet_gh",
               home: first.home,
               away: first.away,
               league: first.league,
-              eventId: first.eventId
+              eventId: first.eventId,
+              gameId: first.gameId
             },
+
             second: {
               bookmaker: "sportybet_gh",
               home: second.home,
               away: second.away,
               league: second.league,
-              eventId: second.eventId
+              eventId: second.eventId,
+              gameId: second.gameId
             },
+
             homeSimilarity: "100%",
             awaySimilarity: "100%",
             confidence: "100%",
+
             reason:
               "Identical team names, same competition, date and exact kickoff, but separate event IDs. Check for duplicate catalogue entries."
           });
@@ -1546,50 +1450,53 @@ function compareFixtures(fixtures) {
         ) {
           diagnostics.rejectedTeamSimilarity++;
 
-          addSample(
-            diagnostics.samples.insufficientTeamSimilarity,
-            {
-              first: diagnosticFixture(first),
-              second: diagnosticFixture(second),
-              homeSimilarity: `${Math.round(home.score * 100)}%`,
-              awaySimilarity: `${Math.round(away.score * 100)}%`,
-              averageSimilarity: `${Math.round(averageScore * 100)}%`,
-              reason: "One or both team names did not meet the existing minimum similarity requirements."
-            }
-          );
+          addSample(diagnostics.samples.insufficientTeamSimilarity, {
+            first: diagnosticFixture(first),
+            second: diagnosticFixture(second),
+            homeSimilarity: `${Math.round(home.score * 100)}%`,
+            awaySimilarity: `${Math.round(away.score * 100)}%`,
+            averageSimilarity: `${Math.round(averageScore * 100)}%`,
+            reason:
+              "One or both team names did not meet the existing minimum similarity requirements."
+          });
 
           continue;
         }
 
         seen.add(pairKey);
 
-        const confidence = Math.round(
-          averageScore * 100
-        );
+        const confidence = Math.round(averageScore * 100);
 
         const item = {
           sport: first.sport,
           date: first.date,
           kickoff: first.kickoff,
+
           first: {
             bookmaker: "sportybet_gh",
             home: first.home,
             away: first.away,
             league: first.league,
-            eventId: first.eventId
+            eventId: first.eventId,
+            gameId: first.gameId
           },
+
           second: {
             bookmaker: "sportybet_gh",
             home: second.home,
             away: second.away,
             league: second.league,
-            eventId: second.eventId
+            eventId: second.eventId,
+            gameId: second.gameId
           },
+
           homeSimilarity: `${Math.round(home.score * 100)}%`,
           awaySimilarity: `${Math.round(away.score * 100)}%`,
           confidence: `${confidence}%`,
+
           homeMatchMethod: home.method,
           awayMatchMethod: away.method,
+
           reason:
             "Both home and away names show meaningful spelling, abbreviation or pronunciation similarity, with matching sport, competition, date and exact kickoff. Manual confirmation is required."
         };
@@ -1608,14 +1515,8 @@ function compareFixtures(fixtures) {
     }
   }
 
-  /*
-   * Additional diagnostic only:
-   * Look for similar team pairs on the same sport and date
-   * that were not grouped together because kickoff differed.
-   *
-   * This does NOT create a match or relax the exact-time rule.
-   */
-
+  // Different-kickoff comparisons are diagnostic only.
+  // They are never added to verified, potential or review.
   for (const group of dateGroups.values()) {
     if (group.length < 2) continue;
 
@@ -1641,11 +1542,7 @@ function compareFixtures(fixtures) {
           first.league
         );
 
-        const minimumTeamScore = Math.min(
-          home.score,
-          away.score
-        );
-
+        const minimumTeamScore = Math.min(home.score, away.score);
         const averageScore = (home.score + away.score) / 2;
 
         if (
@@ -1657,25 +1554,27 @@ function compareFixtures(fixtures) {
 
         diagnostics.differentKickoffSimilarTeamPairs++;
 
-        addSample(
-          diagnostics.samples.differentKickoff,
-          {
-            first: diagnosticFixture(first),
-            second: diagnosticFixture(second),
-            homeSimilarity: `${Math.round(home.score * 100)}%`,
-            awaySimilarity: `${Math.round(away.score * 100)}%`,
-            reason:
-              "Team names and competition were sufficiently similar, but kickoff timestamps differed. Not counted as a duplicate."
-          }
-        );
+        addSample(diagnostics.samples.differentKickoff, {
+          first: diagnosticFixture(first),
+          second: diagnosticFixture(second),
+          homeSimilarity: `${Math.round(home.score * 100)}%`,
+          awaySimilarity: `${Math.round(away.score * 100)}%`,
+          reason:
+            "Team names and competition were sufficiently similar, but kickoff timestamps differed. Not counted as a duplicate."
+        });
       }
     }
   }
 
+  const sortComparisons = items =>
+    [...items].sort(
+      (a, b) => Number(a.kickoff || 0) - Number(b.kickoff || 0)
+    );
+
   return {
-    verified,
-    potential,
-    review,
+    verified: sortComparisons(verified),
+    potential: sortComparisons(potential),
+    review: sortComparisons(review),
     diagnostics
   };
 }
@@ -1684,42 +1583,84 @@ function compareFixtures(fixtures) {
    REFERENCE GAME DIAGNOSTICS
 ------------------------------------------------------- */
 
-/*
- * These are the two specific SportyBet basketball listings
- * supplied for investigation.
- *
- * This diagnostic does not affect fixture matching.
- * It checks whether the Game IDs exist in the combined
- * records and searches for likely name candidates if not.
- */
+function inspectReferenceSources({
+  liveEvents,
+  rollingEvents,
+  historicalRawEvents,
+  historicalFixtures,
+  combinedEvents
+}) {
+  const sources = {
+    live_catalogue: liveEvents,
+    rolling_history: rollingEvents,
+    historical_archive_raw: historicalRawEvents,
+    historical_archive_normalized: historicalFixtures,
+    combined_scanner_records: combinedEvents
+  };
 
-function inspectReferenceGames(fixtures) {
-  const references = [
-    {
-      gameId: "37241",
-      home: "Al Khewaildia",
-      away: "Modar"
-    },
-    {
-      gameId: "16520",
-      home: "AL Khowaidliyah",
-      away: "Muhdar"
+  const references = REFERENCE_GAMES.map(reference => {
+    const sourceResults = {};
+
+    for (const [sourceName, events] of Object.entries(sources)) {
+      const matches = (Array.isArray(events) ? events : [])
+        .filter(event =>
+          String(event?.gameId || "") === reference.gameId
+        );
+
+      sourceResults[sourceName] = {
+        found: matches.length > 0,
+        recordCount: matches.length,
+
+        records: matches.map(event => ({
+          gameId: String(event.gameId || ""),
+          eventId: String(event.eventId || ""),
+          sport: event.sport || null,
+          home: event.home || "",
+          away: event.away || "",
+          league: event.league || event.competition || "",
+          leagueId: event.league_id || event.tournamentId || null,
+          country: event.country || "",
+          kickoff: event.kickoff ?? null,
+          date: event.date || event.kickoffDate || null,
+          source: event.source || sourceName
+        }))
+      };
     }
-  ];
 
-  const referenceDate = "2026-12-24";
-  const referenceSport = "basketball";
-
-  const referenceResults = references.map(reference => {
-    const idMatches = fixtures.filter(
-      fixture =>
-        String(fixture.gameId || "") === reference.gameId
+    const combinedMatches = combinedEvents.filter(
+      event => String(event?.gameId || "") === reference.gameId
     );
 
-    const nameCandidates = fixtures
+    return {
+      requestedGameId: reference.gameId,
+      expectedHome: reference.home,
+      expectedAway: reference.away,
+      expectedSport: REFERENCE_SPORT,
+      expectedDate: REFERENCE_DATE,
+
+      foundInCombinedRecords: combinedMatches.length > 0,
+      combinedRecordCount: combinedMatches.length,
+
+      sources: sourceResults
+    };
+  });
+
+  return {
+    description:
+      "Tracks the two supplied SportyBet basketball Game IDs at each source stage. Diagnostic only; does not change scanner matching.",
+
+    referenceDate: REFERENCE_DATE,
+    referenceSport: REFERENCE_SPORT,
+    references
+  };
+}
+
+function inspectReferenceNameCandidates(fixtures) {
+  const references = REFERENCE_GAMES.map(reference => {
+    const candidates = fixtures
       .filter(fixture => {
-        if (fixture.sport !== referenceSport) return false;
-        if (fixture.date !== referenceDate) return false;
+        if (fixture.sport !== REFERENCE_SPORT) return false;
+        if (fixture.date !== REFERENCE_DATE) return false;
 
         const home = compareTeamNames(
           reference.home,
@@ -1733,10 +1674,7 @@ function inspectReferenceGames(fixtures) {
           fixture.league
         );
 
-        return (
-          home.score >= 0.60 &&
-          away.score >= 0.60
-        );
+        return home.score >= 0.60 && away.score >= 0.60;
       })
       .map(fixture => {
         const home = compareTeamNames(
@@ -1753,237 +1691,37 @@ function inspectReferenceGames(fixtures) {
 
         return {
           fixture: diagnosticFixture(fixture),
+
           homeSimilarity: `${Math.round(home.score * 100)}%`,
           awaySimilarity: `${Math.round(away.score * 100)}%`,
+
           averageSimilarity:
             `${Math.round(((home.score + away.score) / 2) * 100)}%`,
+
           homeMatchMethod: home.method,
           awayMatchMethod: away.method
         };
       })
-      .sort((a, b) => {
-        const scoreA =
-          Number.parseFloat(a.averageSimilarity) || 0;
-
-        const scoreB =
-          Number.parseFloat(b.averageSimilarity) || 0;
-
-        return scoreB - scoreA;
-      })
+      .sort((a, b) =>
+        (Number.parseFloat(b.averageSimilarity) || 0) -
+        (Number.parseFloat(a.averageSimilarity) || 0)
+      )
       .slice(0, 20);
 
     return {
-      requestedGameId: reference.gameId,
+      gameId: reference.gameId,
       expectedHome: reference.home,
       expectedAway: reference.away,
-      expectedSport: referenceSport,
-      expectedDate: referenceDate,
-
-      gameIdFound: idMatches.length > 0,
-
-      gameIdRecordCount: idMatches.length,
-
-      gameIdRecords: idMatches.map(diagnosticFixture),
-
-      nameCandidateCount: nameCandidates.length,
-
-      nameCandidates
+      candidateCount: candidates.length,
+      candidates
     };
   });
 
-  /*
-   * Compare the strongest name candidates from the two
-   * reference listings, even if their Game IDs are absent.
-   *
-   * This is diagnostic only. It does not create matches.
-   */
-
-  const firstCandidates =
-    referenceResults[0].nameCandidates;
-
-  const secondCandidates =
-    referenceResults[1].nameCandidates;
-
-  const nameCandidatePairChecks = [];
-
-  for (const firstCandidate of firstCandidates) {
-    for (const secondCandidate of secondCandidates) {
-      const first = fixtures.find(
-        fixture =>
-          String(fixture.eventId) ===
-          String(firstCandidate.fixture.eventId)
-      );
-
-      const second = fixtures.find(
-        fixture =>
-          String(fixture.eventId) ===
-          String(secondCandidate.fixture.eventId)
-      );
-
-      if (!first || !second) continue;
-
-      if (first.eventId === second.eventId) continue;
-
-      const home = compareTeamNames(
-        first.home,
-        second.home,
-        first.league
-      );
-
-      const away = compareTeamNames(
-        first.away,
-        second.away,
-        first.league
-      );
-
-      const averageScore =
-        (home.score + away.score) / 2;
-
-      nameCandidatePairChecks.push({
-        first: diagnosticFixture(first),
-        second: diagnosticFixture(second),
-
-        sameSport:
-          first.sport === second.sport,
-
-        sameDate:
-          first.date === second.date,
-
-        exactKickoff:
-          first.kickoff === second.kickoff,
-
-        sameCompetition:
-          sameCompetition(first, second),
-
-        homeSimilarity:
-          `${Math.round(home.score * 100)}%`,
-
-        awaySimilarity:
-          `${Math.round(away.score * 100)}%`,
-
-        averageSimilarity:
-          `${Math.round(averageScore * 100)}%`,
-
-        passesExistingMinimum:
-          Math.min(home.score, away.score) >= 0.78 &&
-          averageScore >= 0.84,
-
-        reachesPotentialThreshold:
-          Math.min(home.score, away.score) >= 0.90 &&
-          averageScore >= 0.92,
-
-        homeMatchMethod: home.method,
-        awayMatchMethod: away.method
-      });
-    }
-  }
-
-  nameCandidatePairChecks.sort((a, b) => {
-    const scoreA =
-      Number.parseFloat(a.averageSimilarity) || 0;
-
-    const scoreB =
-      Number.parseFloat(b.averageSimilarity) || 0;
-
-    return scoreB - scoreA;
-  });
-
-  const pairChecks = [];
-
-  const firstIdRecords =
-    referenceResults[0].gameIdRecords;
-
-  const secondIdRecords =
-    referenceResults[1].gameIdRecords;
-
-  for (const firstRecord of firstIdRecords) {
-    for (const secondRecord of secondIdRecords) {
-      const first = fixtures.find(
-        fixture =>
-          String(fixture.eventId) ===
-          String(firstRecord.eventId)
-      );
-
-      const second = fixtures.find(
-        fixture =>
-          String(fixture.eventId) ===
-          String(secondRecord.eventId)
-      );
-
-      if (!first || !second) continue;
-
-      const home = compareTeamNames(
-        first.home,
-        second.home,
-        first.league
-      );
-
-      const away = compareTeamNames(
-        first.away,
-        second.away,
-        first.league
-      );
-
-      const averageScore =
-        (home.score + away.score) / 2;
-
-      pairChecks.push({
-        first: diagnosticFixture(first),
-        second: diagnosticFixture(second),
-
-        sameSport:
-          first.sport === second.sport,
-
-        sameDate:
-          first.date === second.date,
-
-        exactKickoff:
-          first.kickoff === second.kickoff,
-
-        sameCompetition:
-          sameCompetition(first, second),
-
-        homeSimilarity:
-          `${Math.round(home.score * 100)}%`,
-
-        awaySimilarity:
-          `${Math.round(away.score * 100)}%`,
-
-        averageSimilarity:
-          `${Math.round(averageScore * 100)}%`,
-
-        passesExistingMinimum:
-          Math.min(home.score, away.score) >= 0.78 &&
-          averageScore >= 0.84,
-
-        reachesPotentialThreshold:
-          Math.min(home.score, away.score) >= 0.90 &&
-          averageScore >= 0.92,
-
-        homeMatchMethod: home.method,
-        awayMatchMethod: away.method
-      });
-    }
-  }
-
-  return {
-    description:
-      "Diagnostic investigation of the two user-supplied SportyBet basketball listings. These checks do not change scanner matching results.",
-
-    referenceDate,
-    referenceSport,
-
-    references: referenceResults,
-
-    gameIdPairChecks: pairChecks,
-
-    nameCandidatePairChecks:
-      nameCandidatePairChecks.slice(0, 20)
-  };
+  return references;
 }
 
 /* -------------------------------------------------------
-   RESPONSE HELPERS
+   RESPONSE CLEANING
 ------------------------------------------------------- */
 
 function cleanFixture(fixture) {
@@ -1995,17 +1733,6 @@ function cleanFixture(fixture) {
   } = fixture;
 
   return visible;
-}
-
-function jsonResponse(statusCode, body) {
-  return {
-    statusCode,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store"
-    },
-    body: JSON.stringify(body)
-  };
 }
 
 /* -------------------------------------------------------
@@ -2026,14 +1753,24 @@ export const handler = async event => {
   try {
     stage = "reading request";
 
-    const body = JSON.parse(event.body || "{}");
+    let body = {};
+
+    try {
+      body = JSON.parse(event.body || "{}");
+    } catch {
+      return jsonResponse(400, {
+        ok: false,
+        error: "The scan request body is not valid JSON."
+      });
+    }
+
     const date = String(body.date || "");
 
     const requestedSports = Array.isArray(body.sports)
       ? body.sports
       : Object.keys(SPORT_NAMES);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (!validDate(date)) {
       return jsonResponse(400, {
         ok: false,
         error: "A valid fixture date in YYYY-MM-DD format is required."
@@ -2060,9 +1797,7 @@ export const handler = async event => {
     connectLambda(event);
 
     const store = getStore(STORE_NAME);
-    const historicalStore = getStore(
-      HISTORICAL_STORE_NAME
-    );
+    const historicalStore = getStore(HISTORICAL_STORE_NAME);
 
     /* -----------------------------------------------
        LOAD LIVE CATALOGUE
@@ -2094,8 +1829,7 @@ export const handler = async event => {
         catalogue,
         cacheStatus: "unavailable",
         cacheAgeSeconds: null,
-        warning:
-          `Live catalogue unavailable. ${catalogueError}`
+        warning: `Live catalogue unavailable. ${catalogueError}`
       };
     }
 
@@ -2115,17 +1849,14 @@ export const handler = async event => {
     let rollingHistoryWarning = null;
 
     try {
-      history = await updateHistory(
-        store,
-        catalogue.events
-      );
+      history = await updateHistory(store, catalogue.events);
     } catch (error) {
       rollingHistoryWarning =
         `Rolling history could not be updated: ${error?.message || String(error)}`;
     }
 
     /* -----------------------------------------------
-       CHECK DATE-SPECIFIC HISTORICAL ARCHIVES
+       READ DATE-SPECIFIC HISTORICAL ARCHIVES
     ----------------------------------------------- */
 
     stage = "checking date-specific historical archives";
@@ -2137,19 +1868,15 @@ export const handler = async event => {
       { allowEmpty: false }
     );
 
-    const initiallyMissingSports = [
-      ...archiveRead.missing
-    ];
-
-    const initiallyEmptySports = [
-      ...archiveRead.empty
-    ];
+    const initiallyMissingSports = [...archiveRead.missing];
+    const initiallyEmptySports = [...archiveRead.empty];
 
     let refresh = {
       attempted: false,
       succeeded: false,
       status: "not_needed",
-      message: null
+      message: null,
+      response: null
     };
 
     /* -----------------------------------------------
@@ -2170,14 +1897,15 @@ export const handler = async event => {
           attempted: true,
           succeeded: false,
           status: "failed",
-          message: error?.message || String(error)
+          message: error?.message || String(error),
+          response: null
         };
       }
 
       stage = "rereading historical archives";
 
-      // Accept a complete empty archive after the refresh attempt,
-      // but explicitly report it as empty in the diagnostics.
+      // Read all requested archives again. A complete archive with
+      // zero events is retained and reported as empty, not missing.
       archiveRead = await readHistoricalArchives(
         historicalStore,
         date,
@@ -2199,21 +1927,36 @@ export const handler = async event => {
     );
 
     /* -----------------------------------------------
-       MERGE ALL AVAILABLE DATE DATA
+       MERGE SELECTED DATE DATA
     ----------------------------------------------- */
 
     stage = "loading selected date from all sources";
 
     const liveDateEvents = catalogue.events.filter(
-      fixture => fixture.date === date
+      fixture =>
+        fixture.date === date &&
+        validSports.includes(fixture.sport)
     );
 
     const rollingBucket = history.dates?.[date];
 
-    const rollingDateEvents =
+    const rollingDateEvents = (
       Array.isArray(rollingBucket?.events)
         ? rollingBucket.events
-        : [];
+        : []
+    ).filter(fixture =>
+      validSports.includes(fixture.sport)
+    );
+
+    const historicalRawEvents = [];
+
+    for (const sport of validSports) {
+      const record = archiveRead.found[sport];
+
+      if (Array.isArray(record?.events)) {
+        historicalRawEvents.push(...record.events);
+      }
+    }
 
     const allArchivedEvents = [
       ...rollingDateEvents,
@@ -2225,14 +1968,11 @@ export const handler = async event => {
       liveDateEvents
     );
 
-    const uniqueDateResult = uniqueByEventId(
-      mergedDateEvents
-    );
-
+    const uniqueDateResult = uniqueByEventId(mergedDateEvents);
     const uniqueDateEvents = uniqueDateResult.events;
 
     /* -----------------------------------------------
-       FILTER SELECTED REAL AND SIMULATED FIXTURES
+       FILTER SELECTED FIXTURES
     ----------------------------------------------- */
 
     const selectedReal = uniqueDateEvents.filter(
@@ -2253,14 +1993,8 @@ export const handler = async event => {
         validSports.includes(fixture.sport)
     ).length;
 
-    /* -----------------------------------------------
-       SORT FIXTURES BY KICKOFF
-    ----------------------------------------------- */
-
     const sortedReal = sortFixturesByKickoff(selectedReal);
-    const sortedSimulated = sortFixturesByKickoff(
-      selectedSimulated
-    );
+    const sortedSimulated = sortFixturesByKickoff(selectedSimulated);
 
     /* -----------------------------------------------
        COMPARE FIXTURES
@@ -2269,10 +2003,7 @@ export const handler = async event => {
     stage = "preparing fixture results";
 
     const fixtures = sortedReal.map(cleanFixture);
-
-    const simulatedFixtures = sortedSimulated.map(
-      cleanFixture
-    );
+    const simulatedFixtures = sortedSimulated.map(cleanFixture);
 
     stage = "comparing fixtures";
 
@@ -2284,73 +2015,41 @@ export const handler = async event => {
 
     stage = "checking reference Game IDs";
 
-    const referenceGameDiagnostics =
-      inspectReferenceGames(uniqueDateEvents);
+    const referenceGameDiagnostics = inspectReferenceSources({
+      liveEvents: catalogue.events,
+      rollingEvents: rollingDateEvents,
+      historicalRawEvents,
+      historicalFixtures: historical.fixtures,
+      combinedEvents: uniqueDateEvents
+    });
+
+    const referenceNameCandidates =
+      inspectReferenceNameCandidates(uniqueDateEvents);
 
     /* -----------------------------------------------
-       SORT COMPARISON RESULTS BY KICKOFF
-    ----------------------------------------------- */
-
-    const sortedVerified = sortFixturesByKickoff(
-      comparisons.verified.map(item => ({
-        ...item,
-        home: item.first.home,
-        away: item.first.away
-      }))
-    );
-
-    const sortedPotential = sortFixturesByKickoff(
-      comparisons.potential.map(item => ({
-        ...item,
-        home: item.first.home,
-        away: item.first.away
-      }))
-    );
-
-    const sortedReview = sortFixturesByKickoff(
-      comparisons.review.map(item => ({
-        ...item,
-        home: item.first.home,
-        away: item.first.away
-      }))
-    );
-
-    // Restore the original comparison item shape after sorting.
-    const comparisonSort = items =>
-      [...items].sort(
-        (a, b) => Number(a.kickoff || 0) - Number(b.kickoff || 0)
-      );
-
-    const verifiedResults = comparisonSort(comparisons.verified);
-    const potentialResults = comparisonSort(comparisons.potential);
-    const reviewResults = comparisonSort(comparisons.review);
-
-    /* -----------------------------------------------
-       BUILD SOURCE AND ARCHIVE STATUS
+       BUILD ARCHIVE STATUS
     ----------------------------------------------- */
 
     stage = "building response";
 
-    const historicalSportsFound = Object.keys(
-      archiveRead.found
-    );
+    const historicalSportsFound = Object.keys(archiveRead.found);
 
-    const historicalSportsMissing = [
-      ...archiveRead.missing
-    ];
-
-    const historicalSportsEmpty = [
-      ...archiveRead.empty
-    ];
-
-    const historicalArchiveAvailable =
-      historicalSportsFound.length > 0;
-
-    const historicalArchiveComplete =
-      historicalSportsMissing.length === 0;
+    const historicalSportsMissing = [...archiveRead.missing];
+    const historicalSportsEmpty = [...archiveRead.empty];
 
     const historicalArchiveFixtureCount =
       historical.fixtures.length;
+
+    const historicalArchiveAvailable =
+      historicalArchiveFixtureCount > 0;
+
+    // Complete means every requested sport has a complete archive
+    // record. An archive may legitimately contain zero events.
+    const historicalArchiveComplete =
+      historicalSportsMissing.length === 0 &&
+      validSports.every(sport =>
+        Boolean(archiveRead.found[sport])
+      );
 
     const rollingHistoryAvailable =
       rollingDateEvents.length > 0;
@@ -2360,7 +2059,6 @@ export const handler = async event => {
       rollingHistoryAvailable;
 
     let fixtureDataSource = "no_data";
-
     const sourceFlags = [];
 
     if (historicalArchiveAvailable) {
@@ -2383,29 +2081,39 @@ export const handler = async event => {
 
     let historyStatus = "not_available";
 
-    if (
-      historicalArchiveComplete &&
-      historicalSportsEmpty.length === 0
-    ) {
+    if (historicalArchiveComplete && historicalArchiveAvailable) {
       historyStatus = "complete";
+    } else if (historicalArchiveComplete && !historicalArchiveAvailable) {
+      historyStatus = "complete_but_no_valid_fixtures";
     } else if (historicalArchiveAvailable) {
       historyStatus = "partially_available";
     } else if (rollingHistoryAvailable) {
       historyStatus = "rolling_history_only";
     }
 
-    const historicalLastUpdatedValues =
-      historicalSportsFound
-        .map(sport => {
-          const record = archiveRead.found[sport];
+    let historicalArchiveStatus = "unavailable";
 
-          return record?.savedAtISO ||
-            (record?.savedAt
-              ? new Date(record.savedAt).toISOString()
-              : null);
-        })
-        .filter(Boolean)
-        .sort();
+    if (historicalArchiveComplete && historicalSportsEmpty.length > 0) {
+      historicalArchiveStatus = "complete_with_empty_sport_archives";
+    } else if (historicalArchiveComplete) {
+      historicalArchiveStatus = "complete";
+    } else if (historicalArchiveAvailable) {
+      historicalArchiveStatus = "partial";
+    } else if (historicalSportsFound.length > 0) {
+      historicalArchiveStatus = "records_found_but_no_valid_fixtures";
+    }
+
+    const historicalLastUpdatedValues = historicalSportsFound
+      .map(sport => {
+        const record = archiveRead.found[sport];
+
+        return record?.savedAtISO ||
+          (record?.savedAt
+            ? new Date(record.savedAt).toISOString()
+            : null);
+      })
+      .filter(Boolean)
+      .sort();
 
     const historicalLastUpdated =
       historicalLastUpdatedValues.length
@@ -2414,16 +2122,16 @@ export const handler = async event => {
           ]
         : null;
 
+    /* -----------------------------------------------
+       WARNINGS
+    ----------------------------------------------- */
+
     const warnings = [];
 
-    if (loaded.warning) {
-      warnings.push(loaded.warning);
-    }
+    if (loaded.warning) warnings.push(loaded.warning);
 
     if (catalogueError) {
-      warnings.push(
-        `Live catalogue unavailable: ${catalogueError}`
-      );
+      warnings.push(`Live catalogue unavailable: ${catalogueError}`);
     }
 
     if (rollingHistoryWarning) {
@@ -2432,7 +2140,7 @@ export const handler = async event => {
 
     if (refresh.message) {
       warnings.push(
-        `Historical archive refresh failed: ${refresh.message}`
+        `Historical archive refresh ${refresh.status}: ${refresh.message}`
       );
     }
 
@@ -2444,17 +2152,22 @@ export const handler = async event => {
 
     if (historicalSportsEmpty.length > 0) {
       warnings.push(
-        `Historical archives were refreshed but contained zero events for: ${historicalSportsEmpty.join(", ")}.`
+        `Complete historical archives contained zero events for: ${historicalSportsEmpty.join(", ")}.`
       );
     }
 
-    const historyFixtureCount =
-      rollingDateEvents.length;
+    const historyFixtureCount = rollingDateEvents.length;
+
+    /* -----------------------------------------------
+       FINAL RESPONSE
+    ----------------------------------------------- */
 
     return jsonResponse(200, {
       ok: true,
 
-      source: "SportyBet Ghana direct catalogue and historical results",
+      source:
+        "SportyBet Ghana direct catalogue and historical results",
+
       source_verified: true,
 
       date,
@@ -2468,15 +2181,14 @@ export const handler = async event => {
         catalogue.catalogueEventsReceived ??
         catalogue.events.length,
 
-      unique_catalogue_events:
-        catalogue.events.length,
+      unique_catalogue_events: catalogue.events.length,
 
       duplicate_event_rows_removed:
         catalogue.duplicateEventRowsRemoved ?? 0,
 
-      verified_count: verifiedResults.length,
-      potential_count: potentialResults.length,
-      review_count: reviewResults.length,
+      verified_count: comparisons.verified.length,
+      potential_count: comparisons.potential.length,
+      review_count: comparisons.review.length,
 
       searches_requested: 1,
       searches_completed: 1,
@@ -2489,30 +2201,23 @@ export const handler = async event => {
 
       pages_loaded: catalogue.pagesLoaded ?? 0,
 
-      simulated_fixture_count:
-        simulatedFixtures.length,
-
+      simulated_fixture_count: simulatedFixtures.length,
       virtual_events_excluded: virtualCount,
 
       fixture_sort_order: "kickoff_ascending",
       fixture_timezone: "Africa/Accra",
 
-      /* -------------------------------------------
-         COMPARISON DIAGNOSTICS
-      ------------------------------------------- */
+      /* COMPARISON DIAGNOSTICS */
 
       comparison_diagnostics: comparisons.diagnostics,
 
-      /* -------------------------------------------
-         REFERENCE GAME DIAGNOSTICS
-      ------------------------------------------- */
+      /* REFERENCE GAME DIAGNOSTICS */
 
-      reference_game_diagnostics:
-        referenceGameDiagnostics,
+      reference_game_diagnostics: referenceGameDiagnostics,
 
-      /* -------------------------------------------
-         ROLLING HISTORY STATUS
-      ------------------------------------------- */
+      reference_game_name_candidates: referenceNameCandidates,
+
+      /* ROLLING HISTORY */
 
       history_enabled: true,
 
@@ -2522,45 +2227,23 @@ export const handler = async event => {
       },
 
       history_date_available: historyAvailable,
-
       history_status: historyStatus,
-
       history_fixtures_found: historyFixtureCount,
 
-      history_last_updated:
-        rollingBucket?.savedAtISO || null,
-
+      history_last_updated: rollingBucket?.savedAtISO || null,
       history_window: history.window,
 
-      /* -------------------------------------------
-         DATE-SPECIFIC ARCHIVE STATUS
-      ------------------------------------------- */
+      /* DATE-SPECIFIC ARCHIVE */
 
       historical_archive_enabled: true,
+      historical_archive_store: HISTORICAL_STORE_NAME,
 
-      historical_archive_store:
-        HISTORICAL_STORE_NAME,
+      historical_archive_status: historicalArchiveStatus,
+      historical_archive_complete: historicalArchiveComplete,
 
-      historical_archive_status:
-        historicalArchiveComplete
-          ? historicalSportsEmpty.length > 0
-            ? "complete_but_empty_sport_archives"
-            : "complete"
-          : historicalArchiveAvailable
-            ? "partial"
-            : "unavailable",
-
-      historical_archive_complete:
-        historicalArchiveComplete,
-
-      historical_archive_requested_sports:
-        validSports,
-
-      historical_archive_found_sports:
-        historicalSportsFound,
-
-      historical_archive_missing_sports:
-        historicalSportsMissing,
+      historical_archive_requested_sports: validSports,
+      historical_archive_found_sports: historicalSportsFound,
+      historical_archive_missing_sports: historicalSportsMissing,
 
       historical_archive_initially_missing_sports:
         initiallyMissingSports,
@@ -2583,24 +2266,20 @@ export const handler = async event => {
       historical_archive_sport_details:
         historical.archiveStats,
 
-      historical_refresh_attempted:
-        refresh.attempted,
+      historical_refresh_attempted: refresh.attempted,
+      historical_refresh_succeeded: refresh.succeeded,
+      historical_refresh_status: refresh.status,
+      historical_refresh_message: refresh.message,
 
-      historical_refresh_succeeded:
-        refresh.succeeded,
+      historical_refresh_successful_sports:
+        refresh.response?.results?.map(item => item.sport) || [],
 
-      historical_refresh_status:
-        refresh.status,
+      historical_refresh_failed_sports:
+        refresh.response?.errors?.map(item => item.sport) || [],
 
-      historical_refresh_message:
-        refresh.message,
+      historical_archive_read_errors: archiveRead.errors,
 
-      historical_archive_read_errors:
-        archiveRead.errors,
-
-      /* -------------------------------------------
-         COMBINED FIXTURE SOURCE
-      ------------------------------------------- */
+      /* SOURCE COUNTS */
 
       fixture_data_source: fixtureDataSource,
 
@@ -2610,39 +2289,40 @@ export const handler = async event => {
       rolling_history_fixtures_for_date:
         rollingDateEvents.length,
 
+      historical_archive_raw_rows_for_date:
+        historicalRawEvents.length,
+
+      historical_archive_valid_fixtures_for_date:
+        historical.fixtures.length,
+
+      historical_archive_invalid_rows_for_date:
+        Object.values(historical.archiveStats)
+          .reduce((sum, item) => sum + item.invalidRows, 0),
+
       combined_unique_fixtures_for_date:
         uniqueDateEvents.length,
 
       combined_duplicate_event_ids_removed:
         uniqueDateResult.duplicatesRemoved,
 
-      /* -------------------------------------------
-         CATALOGUE CACHE STATUS
-      ------------------------------------------- */
+      /* CACHE STATUS */
 
       cache_status: loaded.cacheStatus,
-
-      cache_age_seconds:
-        loaded.cacheAgeSeconds,
-
-      catalogue_last_updated:
-        catalogue.savedAtISO || null,
-
+      cache_age_seconds: loaded.cacheAgeSeconds,
+      catalogue_last_updated: catalogue.savedAtISO || null,
       cache_warning: loaded.warning,
 
-      processing_time_ms:
-        Date.now() - startedAt,
+      processing_time_ms: Date.now() - startedAt,
 
-      verified: verifiedResults,
-      potential: potentialResults,
-      review: reviewResults,
+      verified: comparisons.verified,
+      potential: comparisons.potential,
+      review: comparisons.review,
 
       fixtures,
       simulated_fixtures: simulatedFixtures,
 
       errors: warnings
     });
-
   } catch (error) {
     const message = error?.message || String(error);
 
