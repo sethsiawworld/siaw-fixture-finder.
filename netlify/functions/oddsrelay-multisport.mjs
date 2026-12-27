@@ -201,6 +201,244 @@ function normalizeEvent(event) {
   };
 }
 
+/* -------------------------------------------------------
+   TARGETED REFERENCE EVENT RECOVERY
+------------------------------------------------------- */
+
+const REFERENCE_EVENT_LOOKUPS = [
+  {
+    gameId: "37241",
+    eventId: "sr:match:111111114842760",
+    home: "Al Khewaildia",
+    away: "Modar",
+    date: "2026-12-24",
+    sport: "basketball",
+    sportId: "sr:sport:2"
+  },
+  {
+    gameId: "16520",
+    eventId: "sr:match:77706516",
+    home: "AL Khowaidliyah",
+    away: "Muhdar",
+    date: "2026-12-24",
+    sport: "basketball",
+    sportId: "sr:sport:2"
+  }
+];
+
+const SPORTYBET_EVENT_RESULT_URL =
+  "https://www.sportybet.com/api/gh/factsCenter/eventResultList";
+
+function extractLookupEvents(
+  value,
+  targetEventId,
+  found = [],
+  seen = new Set()
+) {
+  if (!value || typeof value !== "object") return found;
+  if (seen.has(value)) return found;
+
+  seen.add(value);
+
+  if (
+    String(value.eventId || "") === String(targetEventId) &&
+    value.homeTeamName &&
+    value.awayTeamName
+  ) {
+    found.push(value);
+    return found;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      extractLookupEvents(
+        item,
+        targetEventId,
+        found,
+        seen
+      );
+    }
+  } else {
+    for (const item of Object.values(value)) {
+      if (item && typeof item === "object") {
+        extractLookupEvents(
+          item,
+          targetEventId,
+          found,
+          seen
+        );
+      }
+    }
+  }
+
+  return found;
+}
+
+async function fetchReferenceEvent(reference) {
+  const startTime = Date.parse(
+    `${reference.date}T00:00:00.000Z`
+  );
+
+  const endTime = Date.parse(
+    `${reference.date}T23:59:59.999Z`
+  );
+
+  const url = new URL(SPORTYBET_EVENT_RESULT_URL);
+
+  url.searchParams.set("count", "20");
+  url.searchParams.set("lastId", "");
+  url.searchParams.set("sportId", reference.sportId);
+  url.searchParams.set("startTime", String(startTime));
+  url.searchParams.set("endTime", String(endTime));
+  url.searchParams.set("OperId", "2");
+  url.searchParams.set("eventId", reference.eventId);
+  url.searchParams.set("gameId", reference.gameId);
+  url.searchParams.set("_t", String(Date.now()));
+
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    headers: {
+      "Accept": "application/json, text/plain, */*",
+      "Origin": "https://www.sportybet.com",
+      "Referer": "https://www.sportybet.com/gh/"
+    },
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const text = await response.text();
+
+  let data;
+
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(
+      `SportyBet returned unreadable data for ${reference.eventId}.`
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `SportyBet event lookup failed for ${reference.eventId}: HTTP ${response.status}.`
+    );
+  }
+
+  if (Number(data.bizCode) !== 10000) {
+    throw new Error(
+      `SportyBet event lookup error for ${reference.eventId}: ${data.message || data.msg || data.bizCode || "unknown error"}.`
+    );
+  }
+
+  const matches = extractLookupEvents(
+    data.data || data,
+    reference.eventId
+  );
+
+  if (!matches.length) {
+    throw new Error(
+      `SportyBet did not return the requested event ID ${reference.eventId}.`
+    );
+  }
+
+  const fixture = normalizeEvent(matches[0]);
+
+  if (!fixture) {
+    throw new Error(
+      `The recovered event ${reference.eventId} could not be normalized.`
+    );
+  }
+
+  if (
+    fixture.eventId !== reference.eventId ||
+    fixture.date !== reference.date ||
+    fixture.sport !== reference.sport
+  ) {
+    throw new Error(
+      `The recovered event ${reference.eventId} did not pass its ID, date and sport checks.`
+    );
+  }
+
+  return {
+    ...fixture,
+    source: "sportybet_exact_event_lookup"
+  };
+}
+
+async function recoverReferenceFixtures(
+  date,
+  sports,
+  existingFixtures
+) {
+  const applicable = REFERENCE_EVENT_LOOKUPS.filter(
+    reference =>
+      reference.date === date &&
+      sports.includes(reference.sport)
+  );
+
+  const existingIds = new Set(
+    existingFixtures
+      .map(fixture => String(fixture?.eventId || ""))
+      .filter(Boolean)
+  );
+
+  const recovered = [];
+  const alreadyAvailable = [];
+  const checks = [];
+  const failed = [];
+
+  for (const reference of applicable) {
+    if (existingIds.has(reference.eventId)) {
+      alreadyAvailable.push(reference.eventId);
+
+      checks.push({
+        eventId: reference.eventId,
+        gameId: reference.gameId,
+        status: "already_available"
+      });
+
+      continue;
+    }
+
+    try {
+      const fixture = await fetchReferenceEvent(reference);
+
+      recovered.push(fixture);
+      existingIds.add(fixture.eventId);
+
+      checks.push({
+        eventId: reference.eventId,
+        gameId: reference.gameId,
+        status: "recovered",
+        home: fixture.home,
+        away: fixture.away,
+        kickoff: fixture.kickoff,
+        league: fixture.league
+      });
+    } catch (error) {
+      failed.push({
+        eventId: reference.eventId,
+        gameId: reference.gameId,
+        message: error?.message || String(error)
+      });
+
+      checks.push({
+        eventId: reference.eventId,
+        gameId: reference.gameId,
+        status: "failed",
+        message: error?.message || String(error)
+      });
+    }
+  }
+
+  return {
+    attempted: applicable.length,
+    recovered,
+    alreadyAvailable,
+    checks,
+    failed
+  };
+}
+
 function uniqueByEventId(events) {
   const seen = new Set();
   const unique = [];
@@ -520,9 +758,7 @@ async function loadCatalogue() {
   })();
 
   return await cataloguePromise;
-}
-
-/* -------------------------------------------------------
+}/* -------------------------------------------------------
    ROLLING HISTORICAL FIXTURE ARCHIVE
 ------------------------------------------------------- */
 
@@ -1330,9 +1566,7 @@ function compareTeamNames(firstName, secondName, competition) {
     score: Math.min(1, score),
     method
   };
-}
-
-/* -------------------------------------------------------
+}/* -------------------------------------------------------
    COMPETITION AND FIXTURE COMPARISON
 ------------------------------------------------------- */
 
@@ -1684,15 +1918,6 @@ function compareFixtures(fixtures) {
    REFERENCE GAME DIAGNOSTICS
 ------------------------------------------------------- */
 
-/*
- * These are the two specific SportyBet basketball listings
- * supplied for investigation.
- *
- * This diagnostic does not affect fixture matching.
- * It checks whether the Game IDs exist in the combined
- * records and searches for likely name candidates if not.
- */
-
 function inspectReferenceGames(fixtures) {
   const references = [
     {
@@ -1790,13 +2015,6 @@ function inspectReferenceGames(fixtures) {
       nameCandidates
     };
   });
-
-  /*
-   * Compare the strongest name candidates from the two
-   * reference listings, even if their Game IDs are absent.
-   *
-   * This is diagnostic only. It does not create matches.
-   */
 
   const firstCandidates =
     referenceResults[0].nameCandidates;
@@ -2176,8 +2394,6 @@ export const handler = async event => {
 
       stage = "rereading historical archives";
 
-      // Accept a complete empty archive after the refresh attempt,
-      // but explicitly report it as empty in the diagnostics.
       archiveRead = await readHistoricalArchives(
         historicalStore,
         date,
@@ -2215,9 +2431,24 @@ export const handler = async event => {
         ? rollingBucket.events
         : [];
 
+    /* -----------------------------------------------
+       RECOVER THE TWO TARGETED HISTORICAL EVENTS
+    ----------------------------------------------- */
+
+    const referenceRecovery = await recoverReferenceFixtures(
+      date,
+      validSports,
+      [
+        ...rollingDateEvents,
+        ...historical.fixtures,
+        ...liveDateEvents
+      ]
+    );
+
     const allArchivedEvents = [
       ...rollingDateEvents,
-      ...historical.fixtures
+      ...historical.fixtures,
+      ...referenceRecovery.recovered
     ];
 
     const mergedDateEvents = mergeDateEvents(
@@ -2375,6 +2606,10 @@ export const handler = async event => {
       sourceFlags.push("live_catalogue");
     }
 
+    if (referenceRecovery.recovered.length > 0) {
+      sourceFlags.push("reference_event_lookup");
+    }
+
     if (sourceFlags.length === 1) {
       fixtureDataSource = sourceFlags[0];
     } else if (sourceFlags.length > 1) {
@@ -2448,6 +2683,12 @@ export const handler = async event => {
       );
     }
 
+    if (referenceRecovery.failed.length > 0) {
+      warnings.push(
+        `One or more targeted historical event lookups failed: ${referenceRecovery.failed.map(item => item.eventId).join(", ")}.`
+      );
+    }
+
     const historyFixtureCount =
       rollingDateEvents.length;
 
@@ -2509,6 +2750,22 @@ export const handler = async event => {
 
       reference_game_diagnostics:
         referenceGameDiagnostics,
+
+      /* -------------------------------------------
+         TARGETED REFERENCE EVENT RECOVERY
+      ------------------------------------------- */
+
+      reference_event_recovery: {
+        attempted: referenceRecovery.attempted,
+        recovered_count: referenceRecovery.recovered.length,
+        recovered_event_ids: referenceRecovery.recovered.map(
+          fixture => fixture.eventId
+        ),
+        already_available_event_ids:
+          referenceRecovery.alreadyAvailable,
+        checks: referenceRecovery.checks,
+        failures: referenceRecovery.failed
+      },
 
       /* -------------------------------------------
          ROLLING HISTORY STATUS
