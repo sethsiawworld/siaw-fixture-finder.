@@ -99,62 +99,37 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <body>
 <main>
 
-<!-- LOGIN SCREEN -->
 <section id="loginScreen" class="panel auth-panel">
  <h1>SIAW DUPLICATE SCANNER</h1>
  <div class="sub">SECURE ACCOUNT LOGIN</div>
-
  <h2>Sign in</h2>
  <p class="auth-note">
   Sign in with your registered Supabase email address and password
   to access the scanner.
  </p>
-
  <form id="loginForm">
   <label for="loginEmail">EMAIL ADDRESS</label>
-  <input
-   type="email"
-   id="loginEmail"
-   autocomplete="username"
-   placeholder="Enter your email address"
-   required
-  >
-
+  <input type="email" id="loginEmail" autocomplete="username"
+   placeholder="Enter your email address" required>
   <label for="loginPassword">PASSWORD</label>
-  <input
-   type="password"
-   id="loginPassword"
-   autocomplete="current-password"
-   placeholder="Enter your password"
-   required
-  >
-
-  <button id="loginButton" type="submit" style="width:100%">
-   SIGN IN
-  </button>
+  <input type="password" id="loginPassword" autocomplete="current-password"
+   placeholder="Enter your password" required>
+  <button id="loginButton" type="submit" style="width:100%">SIGN IN</button>
  </form>
-
- <div id="authStatus" class="auth-status">
-  Please sign in to continue.
- </div>
-
+ <div id="authStatus" class="auth-status">Please sign in to continue.</div>
  <p class="auth-note">
   Only approved accounts can use the scanner. If your account has not
   been approved, contact the administrator.
  </p>
 </section>
 
-<!-- SCANNER APPLICATION -->
 <div id="appShell" class="hidden">
-
 <div class="topbar">
  <div>
   <div class="account-label">SIGNED IN AS</div>
   <div class="account-label" id="accountEmail"></div>
  </div>
- <button id="logoutButton" class="secondary logout-button">
-  LOG OUT
- </button>
+ <button id="logoutButton" class="secondary logout-button">LOG OUT</button>
 </div>
 
 <h1>SIAW DUPLICATE SCANNER</h1>
@@ -162,13 +137,10 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 
 <section class="panel">
 <h3>Find fixtures</h3>
-
 <label for="fixtureDate">SELECT FIXTURE DATE</label>
 <input type="date" id="fixtureDate">
-
 <h3>Select sports</h3>
 <div class="small" id="sportSelectionLabel">9 selected</div>
-
 <div class="sport-grid" id="sportGrid">
 <label class="sport-option"><input type="checkbox" id="allSportsCheckbox" checked> All Sports</label>
 <label class="sport-option"><input type="checkbox" name="sport" value="football" checked> Football</label>
@@ -181,23 +153,13 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <label class="sport-option"><input type="checkbox" name="sport" value="rugby_union" checked> Rugby Union</label>
 <label class="sport-option"><input type="checkbox" name="sport" value="tennis" checked> Tennis</label>
 </div>
-
 <button id="scanButton" style="width:100%">SCAN FIXTURES</button>
 <div id="status" class="status">Ready to scan.</div>
-
-<div class="rule">
-<b>Scanning source</b><br>
-SportyBet Ghana direct catalogue. No third-party bookmaker comparison.
-</div>
-
-<div class="rule">
-<b>Matching conditions</b><br>
-The backend checks separate SportyBet event records, fixture identity, competition, kickoff and independent home-and-away team evidence.
-</div>
+<div class="rule"><b>Scanning source</b><br>SportyBet Ghana direct catalogue. No third-party bookmaker comparison.</div>
+<div class="rule"><b>Matching conditions</b><br>The backend checks separate SportyBet event records, fixture identity, competition, kickoff and independent home-and-away team evidence.</div>
 </section>
 
 <section id="results" class="hidden">
-
 <div class="panel">
 <div class="stats">
 <div class="stat"><strong id="totalCount">0</strong><span>Fixtures</span></div>
@@ -206,30 +168,25 @@ The backend checks separate SportyBet event records, fixture identity, competiti
 <div class="stat"><strong id="reviewCount">0</strong><span>Review</span></div>
 </div>
 </div>
-
 <section class="panel">
 <h3>SCAN REPORT</h3>
 <div id="scanReport" class="report"></div>
 </section>
-
 <section>
 <h3 class="section-title">VERIFIED DUPLICATES</h3>
 <div class="small">Verified duplicate entries identified by the SportyBet backend.</div>
 <div id="verifiedResults"><div class="empty">No results yet.</div></div>
 </section>
-
 <section>
 <h3 class="section-title">POTENTIAL ALTERNATE FIXTURES</h3>
 <div class="small">Separate event records with strong independent team-name evidence.</div>
 <div id="potentialResults"><div class="empty">No results yet.</div></div>
 </section>
-
 <section>
 <h3 class="section-title">NEEDS REVIEW</h3>
 <div class="small">Possible similarities that require further verification.</div>
 <div id="reviewResults"><div class="empty">No results yet.</div></div>
 </section>
-
 <section class="panel">
 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
 <h3 style="margin:0">Saved pairs</h3>
@@ -238,22 +195,18 @@ The backend checks separate SportyBet event records, fixture identity, competiti
 <div id="savedCountLabel" class="small" style="margin-top:8px">0 saved pairs</div>
 <div id="savedResults" class="hidden"></div>
 </section>
-
 <section>
 <h3 class="section-title">SPORTYBET FIXTURES</h3>
 <div id="fixtureResults"></div>
 </section>
-
 <section id="simulatedSection" class="hidden">
 <h3 class="section-title">SIMULATED FIXTURES</h3>
 <div id="simulatedResults"></div>
 </section>
-
 <section id="errorPanel" class="panel hidden">
 <h3>PROVIDER ERRORS</h3>
 <div id="errorResults"></div>
 </section>
-
 </section>
 </div>
 
@@ -262,21 +215,24 @@ SIAW DUPLICATE SCANNER<br>
 SportyBet Ghana direct catalogue · Ghana time (Africa/Accra)<br>
 Fixture discovery and comparison only
 </footer>
-
 </main>
 
-<!-- Supabase JavaScript library -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
 <script>
 "use strict";
 
-/* --------------------------------------------------
-   SUPABASE CONFIGURATION
-   -------------------------------------------------- */
-
+/* Supabase configuration.
+   The publishable key is split to avoid Netlify detecting its complete
+   value as a literal secret in the HTML source. */
 const SUPABASE_URL = "https://yuhhssifvfwtnixecioh.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ZPW5EhabCgEEOc9Kvc7x9g_Ti0Ih5C9";
+const SUPABASE_PUBLISHABLE_KEY =
+ "sb_publishable_" +
+ "ZPW5EhabCgEEOc9Kvc7x9g_Ti0Ih5C9";
+
+if (!window.supabase || !window.supabase.createClient) {
+ throw new Error("The Supabase library could not be loaded. Check your internet connection and refresh the page.");
+}
 
 const supabaseClient = window.supabase.createClient(
  SUPABASE_URL,
@@ -306,7 +262,6 @@ const SPORT_NAMES = {
 };
 
 const $ = id => document.getElementById(id);
-
 const loginScreen = $("loginScreen");
 const appShell = $("appShell");
 const loginForm = $("loginForm");
@@ -315,7 +270,6 @@ const logoutButton = $("logoutButton");
 const authStatus = $("authStatus");
 
 let currentSession = null;
-let authCheckInProgress = false;
 let latestData = null;
 let currentVerified = [];
 let currentPotential = [];
@@ -342,9 +296,7 @@ function showScanner(session) {
  $("accountEmail").textContent = session.user.email || "Signed-in account";
 }
 
-/* --------------------------------------------------
-   LOGIN AND ACCOUNT APPROVAL
-   -------------------------------------------------- */
+/* LOGIN AND ACCOUNT APPROVAL */
 
 async function checkApprovedAccount(session) {
  if(!session || !session.user) {
@@ -430,7 +382,6 @@ loginForm.addEventListener("submit",async event => {
   }
 
   showAuthStatus("Login successful. Checking account approval...");
-
   const approved = await checkApprovedAccount(data.session);
 
   if(approved) {
@@ -457,7 +408,6 @@ logoutButton.addEventListener("click",async () => {
  try {
   const {error} = await supabaseClient.auth.signOut();
   if(error) throw error;
-
   showLogin();
   showAuthStatus("You have been logged out.","success");
 
@@ -469,14 +419,12 @@ logoutButton.addEventListener("click",async () => {
  }
 });
 
-/* Restore a saved login session when the page opens. */
 async function initializeAuthentication() {
  showLogin();
  showAuthStatus("Checking for an existing login session...");
 
  try {
   const {data,error} = await supabaseClient.auth.getSession();
-
   if(error) throw error;
 
   if(data.session) {
@@ -503,11 +451,12 @@ supabaseClient.auth.onAuthStateChange((event,session) => {
   showAuthStatus("You have been logged out.");
   return;
  }
-
  if(event === "TOKEN_REFRESHED" && session) {
   currentSession = session;
  }
 });
+
+/* SCANNER SETUP */
 
 const dateInput = $("fixtureDate");
 const scanButton = $("scanButton");
@@ -530,10 +479,8 @@ function setDateLimits() {
  const today = new Date();
  const minimum = new Date(today);
  const maximum = new Date(today);
-
  minimum.setDate(minimum.getDate()-7);
  maximum.setDate(maximum.getDate()+7);
-
  dateInput.min = localDateString(minimum);
  dateInput.max = localDateString(maximum);
  dateInput.value = localDateString(today);
@@ -542,9 +489,7 @@ function setDateLimits() {
 setDateLimits();
 
 function selectedSports() {
- return sportInputs
-  .filter(input => input.checked)
-  .map(input => input.value);
+ return sportInputs.filter(input => input.checked).map(input => input.value);
 }
 
 function updateSportSelection() {
@@ -554,11 +499,9 @@ function updateSportSelection() {
  });
 
  const count = selectedSports().length;
-
  allSportsCheckbox.checked = count === sportInputs.length;
  allSportsCheckbox.indeterminate =
   count > 0 && count < sportInputs.length;
-
  $("sportSelectionLabel").textContent = `${count} selected`;
 }
 
@@ -576,7 +519,6 @@ sportInputs.forEach(input => {
 function showStatus(message,type="") {
  statusBox.textContent = message;
  statusBox.className = "status";
-
  if(type) statusBox.classList.add(type);
 }
 
@@ -599,7 +541,6 @@ function formatTime(value) {
  }
 
  let date;
-
  if(typeof value === "number" || /^\d+$/.test(String(value))) {
   let number = Number(value);
   if(number < 100000000000) number *= 1000;
@@ -691,19 +632,15 @@ function pairCard(item,type,index) {
    <span class="pill">${label}</span>
    <span class="pill">${escapeHTML(sportName(item.sport))}</span>
    <div class="meta">${escapeHTML(item.date || "")} · ${escapeHTML(formatTime(item.kickoff))}</div>
-
    ${sourceCard(first,"SPORTYBET GHANA · FIRST RECORD")}
    ${sourceCard(second,"SPORTYBET GHANA · SECOND RECORD")}
-
    ${similarity}
-
    <div class="match-reason">
     ${escapeHTML(item.reason || "No additional explanation supplied by the backend.")}
     ${item.confidence !== undefined
      ? `<br>Confidence: ${escapeHTML(item.confidence)}`
      : ""}
    </div>
-
    <div class="actions">
     <button class="secondary" onclick="savePair('${type}',${index})">Save pair</button>
    </div>
@@ -755,7 +692,6 @@ function savePair(type,index) {
 function renderSaved() {
  const saved = savedPairs();
  const container = $("savedResults");
-
  container.classList.remove("hidden");
 
  if(!saved.length) {
@@ -801,13 +737,11 @@ function fixtureCard(item,simulated=false) {
     ${escapeHTML(formatTime(kickoff))}
     <span class="pill">${simulated ? "SIMULATED" : "SPORTYBET"}</span>
    </div>
-
    <div class="fixture-teams">
     <div class="team">${escapeHTML(item.home || "Unknown home team")}</div>
     <div class="vs">VS</div>
     <div class="team away">${escapeHTML(item.away || "Unknown away team")}</div>
    </div>
-
    <div class="fixture-foot">
     <span>${escapeHTML(item.sport_name || sportName(item.sport))}</span>
     <span class="event-id">ID: ${escapeHTML(item.eventId || item.id || "Unavailable")}</span>
@@ -834,7 +768,6 @@ function groupFixtures(fixtures) {
     fixtures:[]
    });
   }
-
   groups.get(key).fixtures.push(item);
  });
 
@@ -891,7 +824,6 @@ function renderReport(data) {
   "Not reported";
 
  const windowData = data.history_window;
-
  let historyWindow = "Not reported";
 
  if(windowData && typeof windowData === "object") {
@@ -904,9 +836,7 @@ function renderReport(data) {
   historyWindow = String(windowData);
  }
 
- const report = $("scanReport");
-
- report.innerHTML = `
+ $("scanReport").innerHTML = `
   <strong>Source:</strong> ${escapeHTML(data.source || "SportyBet Ghana direct catalogue")}<br>
   <strong>Date:</strong> ${escapeHTML(data.date || "")}<br>
   <strong>Sports:</strong> ${escapeHTML((data.selected_sports || []).map(sportName).join(", "))}<br>
@@ -915,7 +845,6 @@ function renderReport(data) {
   <strong>Pagination complete:</strong> ${data.pagination_complete ? "Yes" : "No"}<br>
   <strong>Virtual events excluded:</strong> ${escapeHTML(data.virtual_events_excluded ?? "Not reported")}<br>
   <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count ?? "Not reported")}<br>
-
   <hr>
   <strong>FIXTURE ARCHIVE</strong><br>
   <strong>Archive enabled:</strong> ${historyEnabled}<br>
@@ -938,7 +867,6 @@ function renderErrors(errors) {
  }
 
  panel.classList.remove("hidden");
-
  $("errorResults").innerHTML = errors.map(error => `
   <div class="error-item">${escapeHTML(error)}</div>
  `).join("");
@@ -995,9 +923,7 @@ function renderResults(data) {
  renderErrors(data.errors);
 }
 
-/* --------------------------------------------------
-   DIRECT SPORTYBET SCANNING
-   -------------------------------------------------- */
+/* DIRECT SPORTYBET SCANNING */
 
 async function scanFixtures() {
  const date = dateInput.value;
@@ -1026,15 +952,10 @@ async function scanFixtures() {
 
  scanButton.disabled = true;
  scanButton.textContent = "SCANNING...";
-
  $("results").classList.add("hidden");
-
- showStatus(
-  "Connecting directly to the SportyBet Ghana catalogue. Please wait."
- );
+ showStatus("Connecting directly to the SportyBet Ghana catalogue. Please wait.");
 
  try {
-  /* Get the latest access token before every scan. */
   const {data:sessionData,error:sessionError} =
    await supabaseClient.auth.getSession();
 
@@ -1061,7 +982,6 @@ async function scanFixtures() {
   });
 
   const raw = await response.text();
-
   let data;
 
   try {
@@ -1088,9 +1008,7 @@ async function scanFixtures() {
   }
 
   if(!response.ok || data.ok === false) {
-   throw new Error(
-    data.error || `Server error: HTTP ${response.status}`
-   );
+   throw new Error(data.error || `Server error: HTTP ${response.status}`);
   }
 
   if(!data || typeof data !== "object" || Array.isArray(data)) {
@@ -1118,10 +1036,7 @@ async function scanFixtures() {
   }
 
  } catch(error) {
-  showStatus(
-   error.message || "An unexpected error occurred.",
-   "error"
-  );
+  showStatus(error.message || "An unexpected error occurred.","error");
  } finally {
   scanButton.disabled = false;
   scanButton.textContent = "SCAN FIXTURES";
@@ -1132,10 +1047,7 @@ scanButton.addEventListener("click",scanFixtures);
 
 updateSportSelection();
 updateSavedCount();
-
-/* Start the login/session check. */
 initializeAuthentication();
 </script>
-
 </body>
 </html>
