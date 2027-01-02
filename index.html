@@ -6,7 +6,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#080d18">
 <title>Siaw Duplicate Scanner</title>
-
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -77,7 +76,7 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 .report strong{color:#edf2ff}
 .error-item{color:#ff9292;font-size:12px;padding:8px 0;border-bottom:1px solid #49303a;overflow-wrap:anywhere}
 .footer{text-align:center;padding:22px 10px;color:#8794a5;font-size:10px;line-height:1.8}
-.auth-panel{max-width:440px;margin:55px auto}
+.auth-panel{max-width:440px;margin:35px auto}
 .auth-panel h2{margin-top:0}
 .auth-note{font-size:12px;color:#9eacc5;line-height:1.6}
 .auth-status{font-size:13px;line-height:1.6;margin-top:12px;color:#e4b84f}
@@ -86,8 +85,8 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 .topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
 .account-label{font-size:12px;color:#aebbd1;overflow-wrap:anywhere}
 .logout-button{padding:9px 13px}
-
-/* ADMIN DASHBOARD */
+.auth-switch{margin-top:17px;text-align:center;font-size:13px;color:#aebbd1;line-height:1.8}
+.auth-switch button{background:none;color:#e4b84f;padding:4px;border:0;text-decoration:underline}
 .admin-panel{border:1px solid #a98232;background:#111a2b}
 .admin-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .admin-heading h3{margin:0;color:#e4b84f}
@@ -113,37 +112,52 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
  .stat strong{font-size:19px}
  .sport-grid{grid-template-columns:1fr 1fr}
  .fixture-teams{grid-template-columns:1fr 28px 1fr}
- .auth-panel{margin:25px auto}
+ .auth-panel{margin:20px auto}
  .admin-tabs{grid-template-columns:1fr 1fr}
 }
 </style>
 </head>
-
 <body>
 <main>
 
 <section id="loginScreen" class="panel auth-panel">
  <h1>SIAW DUPLICATE SCANNER</h1>
- <div class="sub">SECURE ACCOUNT LOGIN</div>
- <h2>Sign in</h2>
- <p class="auth-note">
-  Sign in with your registered Supabase email address and password
-  to access the scanner.
- </p>
- <form id="loginForm">
-  <label for="loginEmail">EMAIL ADDRESS</label>
-  <input type="email" id="loginEmail" autocomplete="username"
-   placeholder="Enter your email address" required>
-  <label for="loginPassword">PASSWORD</label>
-  <input type="password" id="loginPassword" autocomplete="current-password"
-   placeholder="Enter your password" required>
-  <button id="loginButton" type="submit" style="width:100%">SIGN IN</button>
- </form>
- <div id="authStatus" class="auth-status">Please sign in to continue.</div>
- <p class="auth-note">
-  Only approved accounts can use the scanner. If your account has not
-  been approved, contact the administrator.
- </p>
+ <div class="sub">SECURE ACCOUNT ACCESS</div>
+
+ <div id="signInPanel">
+  <h2>Sign in</h2>
+  <p class="auth-note">Sign in with your registered Supabase email address and password to access the scanner.</p>
+  <form id="loginForm">
+   <label for="loginEmail">EMAIL ADDRESS</label>
+   <input type="email" id="loginEmail" autocomplete="username" placeholder="Enter your email address" required>
+   <label for="loginPassword">PASSWORD</label>
+   <input type="password" id="loginPassword" autocomplete="current-password" placeholder="Enter your password" required>
+   <button id="loginButton" type="submit" style="width:100%">SIGN IN</button>
+  </form>
+  <div class="auth-switch">Don't have an account?
+   <button type="button" id="showSignupButton">CREATE ACCOUNT</button>
+  </div>
+ </div>
+
+ <div id="signupPanel" class="hidden">
+  <h2>Create account</h2>
+  <p class="auth-note">Register for access to SIAW DUPLICATE SCANNER. Your account must be approved by the administrator before you can use the scanner.</p>
+  <form id="signupForm">
+   <label for="signupEmail">EMAIL ADDRESS</label>
+   <input type="email" id="signupEmail" autocomplete="email" placeholder="Enter your email address" required>
+   <label for="signupPassword">CREATE PASSWORD</label>
+   <input type="password" id="signupPassword" autocomplete="new-password" minlength="6" placeholder="At least 6 characters" required>
+   <label for="signupConfirmPassword">CONFIRM PASSWORD</label>
+   <input type="password" id="signupConfirmPassword" autocomplete="new-password" minlength="6" placeholder="Enter your password again" required>
+   <button id="signupButton" type="submit" style="width:100%">CREATE ACCOUNT</button>
+  </form>
+  <div class="auth-switch">Already have an account?
+   <button type="button" id="showLoginButton">SIGN IN</button>
+  </div>
+ </div>
+
+ <div id="authStatus" class="auth-status">Please sign in or create an account.</div>
+ <p class="auth-note">Only administrator-approved accounts can use the scanner. New registrations must be approved before access is granted.</p>
 </section>
 
 <div id="appShell" class="hidden">
@@ -155,27 +169,23 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
  <button id="logoutButton" class="secondary logout-button">LOG OUT</button>
 </div>
 
-<!-- ADMIN DASHBOARD: ONLY VISIBLE TO ADMIN ACCOUNTS -->
 <section id="adminDashboard" class="panel admin-panel hidden">
  <div class="admin-heading">
   <h3>ADMIN DASHBOARD</h3>
   <button id="refreshUsersButton" class="secondary">REFRESH USERS</button>
  </div>
  <p class="small">Manage registration requests and control who can access the scanner.</p>
-
  <div class="admin-counts">
   <div class="admin-count"><strong id="pendingCount">0</strong><span>PENDING</span></div>
   <div class="admin-count"><strong id="approvedCount">0</strong><span>APPROVED</span></div>
   <div class="admin-count"><strong id="rejectedCount">0</strong><span>REJECTED</span></div>
  </div>
-
  <div class="admin-tabs">
   <button type="button" class="active" data-admin-tab="pending">PENDING</button>
   <button type="button" data-admin-tab="approved">APPROVED</button>
   <button type="button" data-admin-tab="rejected">REJECTED</button>
   <button type="button" data-admin-tab="all">ALL USERS</button>
  </div>
-
  <div id="adminStatus" class="admin-status">Loading registered accounts...</div>
  <div id="adminUsersList"></div>
 </section>
@@ -216,1097 +226,544 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 <div class="stat"><strong id="reviewCount">0</strong><span>Review</span></div>
 </div>
 </div>
+<section class="panel"><h3>SCAN REPORT</h3><div id="scanReport" class="report"></div></section>
+<section><h3 class="section-title">VERIFIED DUPLICATES</h3><div class="small">Verified duplicate entries identified by the SportyBet backend.</div><div id="verifiedResults"><div class="empty">No results yet.</div></div></section>
+<section><h3 class="section-title">POTENTIAL ALTERNATE FIXTURES</h3><div class="small">Separate event records with strong independent team-name evidence.</div><div id="potentialResults"><div class="empty">No results yet.</div></div></section>
+<section><h3 class="section-title">NEEDS REVIEW</h3><div class="small">Possible similarities that require further verification.</div><div id="reviewResults"><div class="empty">No results yet.</div></div></section>
 <section class="panel">
-<h3>SCAN REPORT</h3>
-<div id="scanReport" class="report"></div>
-</section>
-<section>
-<h3 class="section-title">VERIFIED DUPLICATES</h3>
-<div class="small">Verified duplicate entries identified by the SportyBet backend.</div>
-<div id="verifiedResults"><div class="empty">No results yet.</div></div>
-</section>
-<section>
-<h3 class="section-title">POTENTIAL ALTERNATE FIXTURES</h3>
-<div class="small">Separate event records with strong independent team-name evidence.</div>
-<div id="potentialResults"><div class="empty">No results yet.</div></div>
-</section>
-<section>
-<h3 class="section-title">NEEDS REVIEW</h3>
-<div class="small">Possible similarities that require further verification.</div>
-<div id="reviewResults"><div class="empty">No results yet.</div></div>
-</section>
-<section class="panel">
-<div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-<h3 style="margin:0">Saved pairs</h3>
-<button class="secondary" id="showSaved">View saved</button>
-</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3 style="margin:0">Saved pairs</h3><button class="secondary" id="showSaved">View saved</button></div>
 <div id="savedCountLabel" class="small" style="margin-top:8px">0 saved pairs</div>
 <div id="savedResults" class="hidden"></div>
 </section>
-<section>
-<h3 class="section-title">SPORTYBET FIXTURES</h3>
-<div id="fixtureResults"></div>
-</section>
-<section id="simulatedSection" class="hidden">
-<h3 class="section-title">SIMULATED FIXTURES</h3>
-<div id="simulatedResults"></div>
-</section>
-<section id="errorPanel" class="panel hidden">
-<h3>PROVIDER ERRORS</h3>
-<div id="errorResults"></div>
-</section>
+<section><h3 class="section-title">SPORTYBET FIXTURES</h3><div id="fixtureResults"></div></section>
+<section id="simulatedSection" class="hidden"><h3 class="section-title">SIMULATED FIXTURES</h3><div id="simulatedResults"></div></section>
+<section id="errorPanel" class="panel hidden"><h3>PROVIDER ERRORS</h3><div id="errorResults"></div></section>
 </section>
 </div>
 
-<footer class="footer">
-SIAW DUPLICATE SCANNER<br>
-SportyBet Ghana direct catalogue · Ghana time (Africa/Accra)<br>
-Fixture discovery and comparison only
-</footer>
+<footer class="footer">SIAW DUPLICATE SCANNER<br>SportyBet Ghana direct catalogue · Ghana time (Africa/Accra)<br>Fixture discovery and comparison only</footer>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-
 <script>
 "use strict";
 
-/* SUPABASE CONFIGURATION */
 const SUPABASE_URL = "https://yuhhssifvfwtnixecioh.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY =
- "sb_publishable_" +
- "ZPW5EhabCgEEOc9Kvc7x9g_Ti0Ih5C9";
+ "sb_publishable_" + "ZPW5EhabCgEEOc9Kvc7x9g_Ti0Ih5C9";
 
-if (!window.supabase || !window.supabase.createClient) {
+if(!window.supabase || !window.supabase.createClient){
  throw new Error("The Supabase library could not be loaded. Check your internet connection and refresh the page.");
 }
 
 const supabaseClient = window.supabase.createClient(
  SUPABASE_URL,
  SUPABASE_PUBLISHABLE_KEY,
- {
-  auth:{
-   persistSession:true,
-   autoRefreshToken:true,
-   detectSessionInUrl:true
-  }
- }
+ {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}}
 );
 
 const API_ENDPOINT = "/.netlify/functions/oddsrelay-multisport";
-
 const SPORT_NAMES = {
- football:"Football",
- soccer:"Football",
- basketball:"Basketball",
- american_football:"American Football",
- baseball:"Baseball",
- cricket:"Cricket",
- ice_hockey:"Ice Hockey",
- rugby_league:"Rugby League",
- rugby_union:"Rugby Union",
- tennis:"Tennis"
+ football:"Football",soccer:"Football",basketball:"Basketball",
+ american_football:"American Football",baseball:"Baseball",
+ cricket:"Cricket",ice_hockey:"Ice Hockey",
+ rugby_league:"Rugby League",rugby_union:"Rugby Union",tennis:"Tennis"
 };
-
 const $ = id => document.getElementById(id);
-const loginScreen = $("loginScreen");
-const appShell = $("appShell");
-const loginForm = $("loginForm");
-const loginButton = $("loginButton");
-const logoutButton = $("logoutButton");
-const authStatus = $("authStatus");
+const loginScreen=$("loginScreen"),appShell=$("appShell");
+const loginForm=$("loginForm"),loginButton=$("loginButton");
+const authStatus=$("authStatus");
 
-let currentSession = null;
-let currentProfile = null;
-let latestData = null;
-let currentVerified = [];
-let currentPotential = [];
-let currentReview = [];
+let currentSession=null,currentProfile=null,latestData=null;
+let currentVerified=[],currentPotential=[],currentReview=[];
+let adminUsers=[],currentAdminTab="pending";
 
-function showAuthStatus(message,type="") {
- authStatus.textContent = message;
- authStatus.className = "auth-status";
- if(type) authStatus.classList.add(type);
+function showAuthStatus(message,type=""){
+ authStatus.textContent=message;
+ authStatus.className="auth-status";
+ if(type)authStatus.classList.add(type);
 }
-
-function showLogin() {
- currentSession = null;
- currentProfile = null;
+function showLogin(){
+ currentSession=null;currentProfile=null;
  appShell.classList.add("hidden");
  loginScreen.classList.remove("hidden");
- $("accountEmail").textContent = "";
+ $("accountEmail").textContent="";
  $("results").classList.add("hidden");
  $("adminDashboard").classList.add("hidden");
 }
-
-function showScanner(session,profile) {
- currentSession = session;
- currentProfile = profile;
+function showScanner(session,profile){
+ currentSession=session;currentProfile=profile;
  loginScreen.classList.add("hidden");
  appShell.classList.remove("hidden");
- $("accountEmail").textContent = session.user.email || "Signed-in account";
-
- if(profile.role === "admin") {
+ $("accountEmail").textContent=session.user.email||"Signed-in account";
+ if(profile.role==="admin"){
   $("adminDashboard").classList.remove("hidden");
   loadAdminUsers();
- } else {
-  $("adminDashboard").classList.add("hidden");
- }
+ }else $("adminDashboard").classList.add("hidden");
 }
 
-/* LOGIN AND ACCOUNT APPROVAL */
-
-async function checkApprovedAccount(session) {
- if(!session || !session.user) {
-  showLogin();
-  return false;
- }
-
- try {
-  const {data:profile,error} = await supabaseClient
-   .from("profiles")
-   .select("role,approval_status")
-   .eq("id",session.user.id)
-   .maybeSingle();
-
-  if(error) {
-   console.error("Profile check failed:",error);
-   showLogin();
-   showAuthStatus(
-    "We could not verify your account approval. Please try signing in again. If this continues, contact the administrator.",
-    "error"
-   );
-   return false;
-  }
-
-  if(!profile) {
-   showLogin();
-   showAuthStatus(
-    "Your account profile could not be found. Please contact the administrator.",
-    "error"
-   );
-   return false;
-  }
-
-  if(!["user","admin"].includes(profile.role) ||
-     profile.approval_status !== "approved") {
-   showLogin();
-   showAuthStatus(
-    "Your account has not been approved for scanner access.",
-    "error"
-   );
-   return false;
-  }
-
-  showScanner(session,profile);
-  return true;
-
- } catch(error) {
-  console.error("Account approval check error:",error);
-  showLogin();
-  showAuthStatus(
-   "Unable to verify your account. Please check your connection and try again.",
-   "error"
-  );
-  return false;
- }
+function showAuthMode(mode){
+ const signup=mode==="signup";
+ $("signInPanel").classList.toggle("hidden",signup);
+ $("signupPanel").classList.toggle("hidden",!signup);
+ showAuthStatus(signup
+  ?"Create your account. Administrator approval is required before scanner access."
+  :"Please sign in or create an account.");
 }
+$("showSignupButton").addEventListener("click",()=>showAuthMode("signup"));
+$("showLoginButton").addEventListener("click",()=>showAuthMode("login"));
 
-loginForm.addEventListener("submit",async event => {
+/* REGISTRATION */
+$("signupForm").addEventListener("submit",async event=>{
  event.preventDefault();
+ const email=$("signupEmail").value.trim();
+ const password=$("signupPassword").value;
+ const confirmation=$("signupConfirmPassword").value;
+ const button=$("signupButton");
 
- const email = $("loginEmail").value.trim();
- const password = $("loginPassword").value;
-
- if(!email || !password) {
-  showAuthStatus("Enter your email address and password.","error");
-  return;
+ if(!email||!password||!confirmation){
+  showAuthStatus("Complete all registration fields.","error");return;
+ }
+ if(password.length<6){
+  showAuthStatus("Your password must contain at least 6 characters.","error");return;
+ }
+ if(password!==confirmation){
+  showAuthStatus("The passwords do not match. Please check them.","error");return;
  }
 
- loginButton.disabled = true;
- loginButton.textContent = "SIGNING IN...";
- showAuthStatus("Checking your login details...");
+ button.disabled=true;button.textContent="CREATING ACCOUNT...";
+ showAuthStatus("Submitting your registration securely...");
 
- try {
-  const {data,error} = await supabaseClient.auth.signInWithPassword({
-   email,
-   password
+ try{
+  const {data,error}=await supabaseClient.auth.signUp({
+   email,password,
+   options:{emailRedirectTo:window.location.origin}
   });
+  if(error)throw error;
 
-  if(error) throw error;
-
-  if(!data.session) {
-   throw new Error("Supabase did not return a valid login session.");
+  if(data.user && Array.isArray(data.user.identities) && data.user.identities.length===0){
+   throw new Error("An account with this email address may already exist. Try signing in instead.");
   }
 
-  showAuthStatus("Login successful. Checking account approval...");
-  const approved = await checkApprovedAccount(data.session);
+  $("signupForm").reset();
 
-  if(approved) {
-   showAuthStatus("You are signed in.","success");
-   loginForm.reset();
+  if(data.session){
+   await supabaseClient.auth.signOut();
   }
 
- } catch(error) {
+  showAuthMode("login");
+  showAuthStatus(
+   "Registration submitted. If email confirmation is enabled, check your inbox and confirm your email. Your account must then be approved by the administrator before you can sign in to the scanner.",
+   "success"
+  );
+ }catch(error){
+  console.error("Registration error:",error);
+  showAuthStatus(error.message||"Registration failed. Please try again.","error");
+ }finally{
+  button.disabled=false;button.textContent="CREATE ACCOUNT";
+ }
+});
+
+/* SIGN IN AND APPROVAL */
+async function checkApprovedAccount(session){
+ if(!session||!session.user){showLogin();return false;}
+ try{
+  const {data:profile,error}=await supabaseClient.from("profiles")
+   .select("role,approval_status").eq("id",session.user.id).maybeSingle();
+  if(error)throw error;
+  if(!profile){
+   showLogin();
+   showAuthStatus("Your account profile could not be found. Please contact the administrator.","error");
+   return false;
+  }
+  if(!["user","admin"].includes(profile.role)||profile.approval_status!=="approved"){
+   await supabaseClient.auth.signOut();
+   showLogin();
+   showAuthStatus("Your account is registered but has not been approved for scanner access. Please wait for the administrator.","error");
+   return false;
+  }
+  showScanner(session,profile);return true;
+ }catch(error){
+  console.error("Profile check failed:",error);
+  showLogin();
+  showAuthStatus("We could not verify your account approval. Please try again. "+(error.message||""),"error");
+  return false;
+ }
+}
+
+loginForm.addEventListener("submit",async event=>{
+ event.preventDefault();
+ const email=$("loginEmail").value.trim();
+ const password=$("loginPassword").value;
+ if(!email||!password){showAuthStatus("Enter your email address and password.","error");return;}
+ loginButton.disabled=true;loginButton.textContent="SIGNING IN...";
+ showAuthStatus("Checking your login details...");
+ try{
+  const {data,error}=await supabaseClient.auth.signInWithPassword({email,password});
+  if(error)throw error;
+  if(!data.session)throw new Error("Supabase did not return a valid login session.");
+  const approved=await checkApprovedAccount(data.session);
+  if(approved){showAuthStatus("You are signed in.","success");loginForm.reset();}
+ }catch(error){
   console.error("Login error:",error);
   showLogin();
-  showAuthStatus(
-   error.message || "Login failed. Please check your email and password.",
-   "error"
-  );
- } finally {
-  loginButton.disabled = false;
-  loginButton.textContent = "SIGN IN";
+  showAuthStatus(error.message||"Login failed. Check your email and password.","error");
+ }finally{
+  loginButton.disabled=false;loginButton.textContent="SIGN IN";
  }
 });
 
-logoutButton.addEventListener("click",async () => {
- logoutButton.disabled = true;
-
- try {
-  const {error} = await supabaseClient.auth.signOut();
-  if(error) throw error;
-  showLogin();
-  showAuthStatus("You have been logged out.","success");
-
- } catch(error) {
-  console.error("Logout error:",error);
-  showStatus("Logout failed. Please try again.","error");
- } finally {
-  logoutButton.disabled = false;
- }
+$("logoutButton").addEventListener("click",async()=>{
+ const button=$("logoutButton");button.disabled=true;
+ try{
+  const {error}=await supabaseClient.auth.signOut();
+  if(error)throw error;
+  showLogin();showAuthStatus("You have been logged out.","success");
+ }catch(error){
+  console.error(error);showStatus("Logout failed. Please try again.","error");
+ }finally{button.disabled=false;}
 });
 
-async function initializeAuthentication() {
- showLogin();
- showAuthStatus("Checking for an existing login session...");
-
- try {
-  const {data,error} = await supabaseClient.auth.getSession();
-  if(error) throw error;
-
-  if(data.session) {
-   showAuthStatus("Existing session found. Checking approval...");
-   await checkApprovedAccount(data.session);
-  } else {
-   showLogin();
-   showAuthStatus("Please sign in to continue.");
-  }
-
- } catch(error) {
-  console.error("Session initialization error:",error);
-  showLogin();
-  showAuthStatus(
-   "Unable to check your login session. Refresh the page and try again.",
-   "error"
-  );
+async function initializeAuthentication(){
+ showLogin();showAuthStatus("Checking for an existing login session...");
+ try{
+  const {data,error}=await supabaseClient.auth.getSession();
+  if(error)throw error;
+  if(data.session)await checkApprovedAccount(data.session);
+  else{showLogin();showAuthStatus("Please sign in or create an account.");}
+ }catch(error){
+  console.error(error);showLogin();
+  showAuthStatus("Unable to check your login session. Refresh and try again.","error");
  }
 }
-
-supabaseClient.auth.onAuthStateChange((event,session) => {
- if(event === "SIGNED_OUT") {
+supabaseClient.auth.onAuthStateChange((event,session)=>{
+ if(event==="SIGNED_OUT"){
   showLogin();
-  showAuthStatus("You have been logged out.");
-  return;
  }
- if(event === "TOKEN_REFRESHED" && session) {
-  currentSession = session;
- }
+ if(event==="TOKEN_REFRESHED"&&session)currentSession=session;
 });
 
 /* ADMIN DASHBOARD */
-
-let adminUsers = [];
-let currentAdminTab = "pending";
-
-function setAdminStatus(message,type="") {
- const element = $("adminStatus");
- element.textContent = message;
- element.className = "admin-status";
- if(type) element.classList.add(type);
+function setAdminStatus(message,type=""){
+ const element=$("adminStatus");element.textContent=message;
+ element.className="admin-status";if(type)element.classList.add(type);
 }
-
-function adminDate(value) {
- if(!value) return "Date unavailable";
- const date = new Date(value);
- if(Number.isNaN(date.getTime())) return "Date unavailable";
- return date.toLocaleString("en-GB",{
-  timeZone:"Africa/Accra",
-  day:"2-digit",
-  month:"short",
-  year:"numeric",
-  hour:"2-digit",
-  minute:"2-digit"
- });
+function adminDate(value){
+ if(!value)return "Date unavailable";
+ const date=new Date(value);
+ if(Number.isNaN(date.getTime()))return "Date unavailable";
+ return date.toLocaleString("en-GB",{timeZone:"Africa/Accra",day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
 }
-
-function updateAdminCounts() {
- $("pendingCount").textContent =
-  adminUsers.filter(user => user.approval_status === "pending").length;
- $("approvedCount").textContent =
-  adminUsers.filter(user => user.approval_status === "approved").length;
- $("rejectedCount").textContent =
-  adminUsers.filter(user => user.approval_status === "rejected").length;
+function updateAdminCounts(){
+ $("pendingCount").textContent=adminUsers.filter(u=>u.approval_status==="pending").length;
+ $("approvedCount").textContent=adminUsers.filter(u=>u.approval_status==="approved").length;
+ $("rejectedCount").textContent=adminUsers.filter(u=>u.approval_status==="rejected").length;
 }
-
-function renderAdminUsers() {
- const list = $("adminUsersList");
-
- const filtered = adminUsers.filter(user => {
-  if(currentAdminTab === "all") return true;
-  return user.approval_status === currentAdminTab;
- });
-
- if(!filtered.length) {
-  list.innerHTML = `<div class="empty">No ${escapeHTML(currentAdminTab)} accounts found.</div>`;
-  return;
+function renderAdminUsers(){
+ const list=$("adminUsersList");
+ const filtered=adminUsers.filter(user=>currentAdminTab==="all"||user.approval_status===currentAdminTab);
+ if(!filtered.length){
+  list.innerHTML=`<div class="empty">No ${escapeHTML(currentAdminTab)} accounts found.</div>`;return;
  }
-
- list.innerHTML = filtered.map(user => {
-  const status = user.approval_status || "unknown";
-  const email = user.email || "Email not available";
-  const isSelf = currentSession &&
-   user.id === currentSession.user.id;
-
-  return `
-   <article class="admin-user">
-    <div class="admin-user-email">${escapeHTML(email)}</div>
-    <div class="admin-user-meta">
-     Account status: <strong>${escapeHTML(status.toUpperCase())}</strong><br>
-     Role: ${escapeHTML(user.role || "user")}<br>
-     Registered: ${escapeHTML(adminDate(user.created_at))}<br>
-     User ID: ${escapeHTML(user.id)}
-    </div>
-    ${isSelf ? `<div class="small">This is your administrator account.</div>` : `
-     <div class="admin-user-actions">
-      ${status !== "approved" ? `
-       <button type="button" class="approve-button"
-        data-user-action="approve" data-user-id="${escapeHTML(user.id)}">
-        APPROVE
-       </button>` : ""}
-      ${status !== "rejected" ? `
-       <button type="button" class="danger"
-        data-user-action="reject" data-user-id="${escapeHTML(user.id)}">
-        REJECT
-       </button>` : ""}
-     </div>
-    `}
-   </article>
-  `;
+ list.innerHTML=filtered.map(user=>{
+  const status=user.approval_status||"unknown";
+  const isSelf=currentSession&&user.id===currentSession.user.id;
+  return `<article class="admin-user">
+   <div class="admin-user-email">${escapeHTML(user.email||"Email not available")}</div>
+   <div class="admin-user-meta">
+    Account status: <strong>${escapeHTML(status.toUpperCase())}</strong><br>
+    Role: ${escapeHTML(user.role||"user")}<br>
+    Registered: ${escapeHTML(adminDate(user.created_at))}<br>
+    User ID: ${escapeHTML(user.id)}
+   </div>
+   ${isSelf?`<div class="small">This is your administrator account.</div>`:`
+    <div class="admin-user-actions">
+     ${status!=="approved"?`<button type="button" class="approve-button" data-user-action="approve" data-user-id="${escapeHTML(user.id)}">APPROVE</button>`:""}
+     ${status!=="rejected"?`<button type="button" class="danger" data-user-action="reject" data-user-id="${escapeHTML(user.id)}">REJECT</button>`:""}
+    </div>`}
+  </article>`;
  }).join("");
 }
-
-async function loadAdminUsers() {
- if(!currentSession || !currentProfile ||
-    currentProfile.role !== "admin") {
-  $("adminDashboard").classList.add("hidden");
-  return;
+async function loadAdminUsers(){
+ if(!currentSession||!currentProfile||currentProfile.role!=="admin"){
+  $("adminDashboard").classList.add("hidden");return;
  }
-
- const refreshButton = $("refreshUsersButton");
- refreshButton.disabled = true;
- refreshButton.textContent = "LOADING...";
+ const button=$("refreshUsersButton");
+ button.disabled=true;button.textContent="LOADING...";
  setAdminStatus("Loading registered accounts...");
-
- try {
-  const {data,error} = await supabaseClient
-   .from("profiles")
+ try{
+  const {data,error}=await supabaseClient.from("profiles")
    .select("id,email,role,approval_status,created_at")
    .order("created_at",{ascending:false});
-
-  if(error) throw error;
-
-  adminUsers = Array.isArray(data) ? data : [];
-  updateAdminCounts();
-  renderAdminUsers();
-  setAdminStatus(
-   `${adminUsers.length} registered account(s) loaded.`,
-   "success"
-  );
-
- } catch(error) {
+  if(error)throw error;
+  adminUsers=Array.isArray(data)?data:[];
+  updateAdminCounts();renderAdminUsers();
+  setAdminStatus(`${adminUsers.length} registered account(s) loaded.`,"success");
+ }catch(error){
   console.error("Admin user loading error:",error);
-  adminUsers = [];
-  updateAdminCounts();
-  $("adminUsersList").innerHTML =
-   `<div class="empty">Unable to load registered accounts. Check the profiles table permissions and confirm that the admin SELECT policy is enabled.</div>`;
-  setAdminStatus(
-   error.message || "Could not load registered accounts.",
-   "error"
-  );
- } finally {
-  refreshButton.disabled = false;
-  refreshButton.textContent = "REFRESH USERS";
- }
+  $("adminUsersList").innerHTML=`<div class="empty">Unable to load accounts. Check the profiles table permissions and admin SELECT policy.</div>`;
+  setAdminStatus(error.message||"Could not load registered accounts.","error");
+ }finally{button.disabled=false;button.textContent="REFRESH USERS";}
 }
-
-async function changeUserApproval(userId,action) {
- if(!currentSession || !currentProfile ||
-    currentProfile.role !== "admin") {
-  setAdminStatus("Administrator access is required.","error");
-  return;
+async function changeUserApproval(userId,action){
+ if(!currentSession||!currentProfile||currentProfile.role!=="admin"){
+  setAdminStatus("Administrator access is required.","error");return;
  }
-
- const user = adminUsers.find(item => item.id === userId);
- if(!user) {
-  setAdminStatus("This account could not be found. Refresh the list.","error");
-  return;
- }
-
- const actionText = action === "approve" ? "approve" : "reject";
-
- if(!confirm(`Are you sure you want to ${actionText} ${user.email || "this account"}?`)) {
-  return;
- }
-
- const buttons = Array.from(
-  document.querySelectorAll("[data-user-action]")
- );
- buttons.forEach(button => button.disabled = true);
-
- setAdminStatus(
-  `${actionText.charAt(0).toUpperCase()+actionText.slice(1)}ing account...`
- );
-
- try {
-  const functionName =
-   action === "approve" ? "approve_user" : "reject_user";
-
-  const {data,error} = await supabaseClient.rpc(functionName,{
-   target_user_id:userId
-  });
-
-  if(error) throw error;
-
+ const user=adminUsers.find(item=>item.id===userId);
+ if(!user){setAdminStatus("Account not found. Refresh the list.","error");return;}
+ const actionText=action==="approve"?"approve":"reject";
+ if(!confirm(`Are you sure you want to ${actionText} ${user.email||"this account"}?`))return;
+ const buttons=Array.from(document.querySelectorAll("[data-user-action]"));
+ buttons.forEach(button=>button.disabled=true);
+ setAdminStatus(`${actionText.charAt(0).toUpperCase()+actionText.slice(1)}ing account...`);
+ try{
+  const functionName=action==="approve"?"approve_user":"reject_user";
+  const {data,error}=await supabaseClient.rpc(functionName,{target_user_id:userId});
+  if(error)throw error;
   console.log("Admin action result:",data);
-
-  setAdminStatus(
-   `Account ${actionText} action completed. Refreshing account list...`,
-   "success"
-  );
-
   await loadAdminUsers();
-
- } catch(error) {
+  setAdminStatus(`Account ${actionText} request processed. Check its status in the refreshed list.`,"success");
+ }catch(error){
   console.error("Account approval action failed:",error);
-  setAdminStatus(
-   error.message || `Could not ${actionText} this account. Check the Supabase RPC function and permissions.`,
-   "error"
-  );
-  buttons.forEach(button => button.disabled = false);
+  setAdminStatus(error.message||`Could not ${actionText} this account. Check the Supabase RPC function and permissions.`,"error");
+  buttons.forEach(button=>button.disabled=false);
  }
 }
-
-document.querySelectorAll("[data-admin-tab]").forEach(button => {
- button.addEventListener("click",() => {
-  currentAdminTab = button.dataset.adminTab;
-  document.querySelectorAll("[data-admin-tab]").forEach(tab => {
-   tab.classList.toggle("active",tab === button);
-  });
+document.querySelectorAll("[data-admin-tab]").forEach(button=>{
+ button.addEventListener("click",()=>{
+  currentAdminTab=button.dataset.adminTab;
+  document.querySelectorAll("[data-admin-tab]").forEach(tab=>tab.classList.toggle("active",tab===button));
   renderAdminUsers();
  });
 });
-
-$("adminUsersList").addEventListener("click",event => {
- const button = event.target.closest("[data-user-action]");
- if(!button) return;
-
- changeUserApproval(
-  button.dataset.userId,
-  button.dataset.userAction
- );
+$("adminUsersList").addEventListener("click",event=>{
+ const button=event.target.closest("[data-user-action]");
+ if(button)changeUserApproval(button.dataset.userId,button.dataset.userAction);
 });
-
 $("refreshUsersButton").addEventListener("click",loadAdminUsers);
 
 /* SCANNER SETUP */
+const dateInput=$("fixtureDate"),scanButton=$("scanButton"),statusBox=$("status");
+const allSportsCheckbox=$("allSportsCheckbox");
+const sportInputs=Array.from(document.querySelectorAll('input[name="sport"]'));
 
-const dateInput = $("fixtureDate");
-const scanButton = $("scanButton");
-const statusBox = $("status");
-const allSportsCheckbox = $("allSportsCheckbox");
-
-const sportInputs = Array.from(
- document.querySelectorAll('input[name="sport"]')
-);
-
-function localDateString(date = new Date()) {
- return [
-  date.getFullYear(),
-  String(date.getMonth()+1).padStart(2,"0"),
-  String(date.getDate()).padStart(2,"0")
- ].join("-");
+function localDateString(date=new Date()){
+ return [date.getFullYear(),String(date.getMonth()+1).padStart(2,"0"),String(date.getDate()).padStart(2,"0")].join("-");
 }
-
-function setDateLimits() {
- const today = new Date();
- const minimum = new Date(today);
- const maximum = new Date(today);
- minimum.setDate(minimum.getDate()-7);
- maximum.setDate(maximum.getDate()+7);
- dateInput.min = localDateString(minimum);
- dateInput.max = localDateString(maximum);
- dateInput.value = localDateString(today);
+function setDateLimits(){
+ const today=new Date(),minimum=new Date(today),maximum=new Date(today);
+ minimum.setDate(minimum.getDate()-7);maximum.setDate(maximum.getDate()+7);
+ dateInput.min=localDateString(minimum);dateInput.max=localDateString(maximum);dateInput.value=localDateString(today);
 }
-
 setDateLimits();
-
-function selectedSports() {
- return sportInputs.filter(input => input.checked).map(input => input.value);
+function selectedSports(){return sportInputs.filter(input=>input.checked).map(input=>input.value);}
+function updateSportSelection(){
+ sportInputs.forEach(input=>{input.closest(".sport-option").style.border=input.checked?"1px solid #e4b84f":"1px solid transparent";});
+ const count=selectedSports().length;
+ allSportsCheckbox.checked=count===sportInputs.length;
+ allSportsCheckbox.indeterminate=count>0&&count<sportInputs.length;
+ $("sportSelectionLabel").textContent=`${count} selected`;
 }
-
-function updateSportSelection() {
- sportInputs.forEach(input => {
-  input.closest(".sport-option").style.border =
-   input.checked ? "1px solid #e4b84f" : "1px solid transparent";
- });
-
- const count = selectedSports().length;
- allSportsCheckbox.checked = count === sportInputs.length;
- allSportsCheckbox.indeterminate =
-  count > 0 && count < sportInputs.length;
- $("sportSelectionLabel").textContent = `${count} selected`;
-}
-
-allSportsCheckbox.addEventListener("change",() => {
- sportInputs.forEach(input => {
-  input.checked = allSportsCheckbox.checked;
- });
+allSportsCheckbox.addEventListener("change",()=>{
+ sportInputs.forEach(input=>input.checked=allSportsCheckbox.checked);
  updateSportSelection();
 });
+sportInputs.forEach(input=>input.addEventListener("change",updateSportSelection));
 
-sportInputs.forEach(input => {
- input.addEventListener("change",updateSportSelection);
-});
-
-function showStatus(message,type="") {
- statusBox.textContent = message;
- statusBox.className = "status";
- if(type) statusBox.classList.add(type);
+function showStatus(message,type=""){
+ statusBox.textContent=message;statusBox.className="status";if(type)statusBox.classList.add(type);
 }
-
-function escapeHTML(value) {
- return String(value ?? "").replace(
-  /[&<>"']/g,
-  character => ({
-   "&":"&amp;",
-   "<":"&lt;",
-   ">":"&gt;",
-   '"':"&quot;",
-   "'":"&#39;"
-  })[character]
- );
+function escapeHTML(value){
+ return String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 }
-
-function formatTime(value) {
- if(value === undefined || value === null || value === "") {
-  return "Time unavailable";
- }
-
+function formatTime(value){
+ if(value===undefined||value===null||value==="")return "Time unavailable";
  let date;
- if(typeof value === "number" || /^\d+$/.test(String(value))) {
-  let number = Number(value);
-  if(number < 100000000000) number *= 1000;
-  date = new Date(number);
- } else {
-  date = new Date(value);
+ if(typeof value==="number"||/^\d+$/.test(String(value))){
+  let number=Number(value);if(number<100000000000)number*=1000;date=new Date(number);
+ }else date=new Date(value);
+ if(Number.isNaN(date.getTime()))return "Time unavailable";
+ return date.toLocaleString("en-GB",{timeZone:"Africa/Accra",day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
+}
+function formatArchiveTime(value){return value?formatTime(value):"Not supplied";}
+function sportName(value){return SPORT_NAMES[value]||value||"Unknown sport";}
+function emptyMessage(message){return `<div class="empty">${escapeHTML(message)}</div>`;}
+function savedPairs(){
+ try{return JSON.parse(localStorage.getItem("siawSavedPairs")||"[]");}catch{return [];}
+}
+function updateSavedCount(){
+ const count=savedPairs().length;
+ $("savedCountLabel").textContent=`${count} saved ${count===1?"pair":"pairs"}`;
+}
+function getPairSides(item){return {first:item.first||item.a||{},second:item.second||item.b||{}};}
+
+function pairCard(item,type,index){
+ const sides=getPairSides(item),first=sides.first,second=sides.second;
+ function sourceCard(source,heading){
+  return `<div class="match-source"><div class="match-source-title">${escapeHTML(heading)}</div>
+   <div class="teams">${escapeHTML(source.home||"Unknown")} vs ${escapeHTML(source.away||"Unknown")}</div>
+   <div class="meta">${escapeHTML(source.league||"Competition unavailable")} · Event ID: ${escapeHTML(source.eventId||source.id||"Unavailable")}</div></div>`;
  }
-
- if(Number.isNaN(date.getTime())) return "Time unavailable";
-
- return date.toLocaleString("en-GB",{
-  timeZone:"Africa/Accra",
-  day:"2-digit",
-  month:"short",
-  year:"numeric",
-  hour:"2-digit",
-  minute:"2-digit",
-  hour12:false
- });
+ const label=type==="verified"?"VERIFIED DUPLICATE":type==="potential"?"POTENTIAL ALTERNATE FIXTURE":"NEEDS REVIEW";
+ const similarity=item.homeSimilarity!==undefined||item.awaySimilarity!==undefined?
+  `<div class="bars"><div class="bar">Home similarity<b>${escapeHTML(item.homeSimilarity??"Not supplied")}</b></div><div class="bar">Away similarity<b>${escapeHTML(item.awaySimilarity??"Not supplied")}</b></div></div>`:"";
+ return `<article class="result"><span class="pill">${label}</span><span class="pill">${escapeHTML(sportName(item.sport))}</span>
+  <div class="meta">${escapeHTML(item.date||"")} · ${escapeHTML(formatTime(item.kickoff))}</div>
+  ${sourceCard(first,"SPORTYBET GHANA · FIRST RECORD")}
+  ${sourceCard(second,"SPORTYBET GHANA · SECOND RECORD")}${similarity}
+  <div class="match-reason">${escapeHTML(item.reason||"No additional explanation supplied by the backend.")}${item.confidence!==undefined?`<br>Confidence: ${escapeHTML(item.confidence)}`:""}</div>
+  <div class="actions"><button class="secondary" onclick="savePair('${type}',${index})">Save pair</button></div></article>`;
 }
-
-function formatArchiveTime(value) {
- if(!value) return "Not supplied";
- return formatTime(value);
+function savePair(type,index){
+ const list=type==="verified"?currentVerified:type==="review"?currentReview:currentPotential;
+ const item=list[index];if(!item)return;
+ const sides=getPairSides(item),first=sides.first,second=sides.second;
+ const key=[type,first.eventId||first.id||"",second.eventId||second.id||"",item.kickoff||"",first.home||"",first.away||""].join("|");
+ const saved=savedPairs();
+ if(saved.some(entry=>entry.key===key)){alert("This pair is already saved.");return;}
+ saved.unshift({key,type,item,savedAt:new Date().toISOString()});
+ localStorage.setItem("siawSavedPairs",JSON.stringify(saved));updateSavedCount();alert("Pair saved successfully.");
 }
-
-function sportName(value) {
- return SPORT_NAMES[value] || value || "Unknown sport";
-}
-
-function emptyMessage(message) {
- return `<div class="empty">${escapeHTML(message)}</div>`;
-}
-
-function savedPairs() {
- try {
-  return JSON.parse(localStorage.getItem("siawSavedPairs") || "[]");
- } catch {
-  return [];
- }
-}
-
-function updateSavedCount() {
- const count = savedPairs().length;
- $("savedCountLabel").textContent =
-  `${count} saved ${count === 1 ? "pair" : "pairs"}`;
-}
-
-function getPairSides(item) {
- return {
-  first:item.first || item.a || {},
-  second:item.second || item.b || {}
- };
-}
-
-function pairCard(item,type,index) {
- const sides = getPairSides(item);
- const first = sides.first;
- const second = sides.second;
-
- function sourceCard(source,heading) {
-  return `
-   <div class="match-source">
-    <div class="match-source-title">${escapeHTML(heading)}</div>
-    <div class="teams">${escapeHTML(source.home || "Unknown")} vs ${escapeHTML(source.away || "Unknown")}</div>
-    <div class="meta">
-     ${escapeHTML(source.league || "Competition unavailable")}
-     · Event ID: ${escapeHTML(source.eventId || source.id || "Unavailable")}
-    </div>
-   </div>
-  `;
- }
-
- const label =
-  type === "verified" ? "VERIFIED DUPLICATE" :
-  type === "potential" ? "POTENTIAL ALTERNATE FIXTURE" :
-  "NEEDS REVIEW";
-
- const similarity =
-  item.homeSimilarity !== undefined || item.awaySimilarity !== undefined
-   ? `<div class="bars">
-      <div class="bar">Home similarity<b>${escapeHTML(item.homeSimilarity ?? "Not supplied")}</b></div>
-      <div class="bar">Away similarity<b>${escapeHTML(item.awaySimilarity ?? "Not supplied")}</b></div>
-     </div>`
-   : "";
-
- return `
-  <article class="result">
-   <span class="pill">${label}</span>
-   <span class="pill">${escapeHTML(sportName(item.sport))}</span>
-   <div class="meta">${escapeHTML(item.date || "")} · ${escapeHTML(formatTime(item.kickoff))}</div>
-   ${sourceCard(first,"SPORTYBET GHANA · FIRST RECORD")}
-   ${sourceCard(second,"SPORTYBET GHANA · SECOND RECORD")}
-   ${similarity}
-   <div class="match-reason">
-    ${escapeHTML(item.reason || "No additional explanation supplied by the backend.")}
-    ${item.confidence !== undefined
-     ? `<br>Confidence: ${escapeHTML(item.confidence)}`
-     : ""}
-   </div>
-   <div class="actions">
-    <button class="secondary" onclick="savePair('${type}',${index})">Save pair</button>
-   </div>
-  </article>
- `;
-}
-
-function savePair(type,index) {
- const list =
-  type === "verified" ? currentVerified :
-  type === "review" ? currentReview :
-  currentPotential;
-
- const item = list[index];
- if(!item) return;
-
- const sides = getPairSides(item);
- const first = sides.first;
- const second = sides.second;
-
- const key = [
-  type,
-  first.eventId || first.id || "",
-  second.eventId || second.id || "",
-  item.kickoff || "",
-  first.home || "",
-  first.away || ""
- ].join("|");
-
- const saved = savedPairs();
-
- if(saved.some(entry => entry.key === key)) {
-  alert("This pair is already saved.");
-  return;
- }
-
- saved.unshift({
-  key,
-  type,
-  item,
-  savedAt:new Date().toISOString()
- });
-
- localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
- updateSavedCount();
- alert("Pair saved successfully.");
-}
-
-function renderSaved() {
- const saved = savedPairs();
- const container = $("savedResults");
- container.classList.remove("hidden");
-
- if(!saved.length) {
-  container.innerHTML = emptyMessage("No saved pairs yet.");
-  return;
- }
-
- container.innerHTML = saved.map((entry,index) => {
-  const item = entry.item || {};
-  const sides = getPairSides(item);
-
-  return `
-   <article class="result">
-    <span class="pill">${escapeHTML(entry.type || "saved")}</span>
-    <div class="teams">${escapeHTML(sides.first.home || "")} vs ${escapeHTML(sides.first.away || "")}</div>
-    <div class="meta">${escapeHTML(sides.first.league || "")} · ${escapeHTML(formatTime(item.kickoff))}</div>
-    <hr>
-    <div class="teams">${escapeHTML(sides.second.home || "")} vs ${escapeHTML(sides.second.away || "")}</div>
-    <div class="actions">
-     <button class="secondary" onclick="removeSaved(${index})">Remove saved pair</button>
-    </div>
-   </article>
-  `;
+function renderSaved(){
+ const saved=savedPairs(),container=$("savedResults");container.classList.remove("hidden");
+ if(!saved.length){container.innerHTML=emptyMessage("No saved pairs yet.");return;}
+ container.innerHTML=saved.map((entry,index)=>{
+  const item=entry.item||{},sides=getPairSides(item);
+  return `<article class="result"><span class="pill">${escapeHTML(entry.type||"saved")}</span>
+   <div class="teams">${escapeHTML(sides.first.home||"")} vs ${escapeHTML(sides.first.away||"")}</div>
+   <div class="meta">${escapeHTML(sides.first.league||"")} · ${escapeHTML(formatTime(item.kickoff))}</div><hr>
+   <div class="teams">${escapeHTML(sides.second.home||"")} vs ${escapeHTML(sides.second.away||"")}</div>
+   <div class="actions"><button class="secondary" onclick="removeSaved(${index})">Remove saved pair</button></div></article>`;
  }).join("");
 }
-
-function removeSaved(index) {
- const saved = savedPairs();
- saved.splice(index,1);
- localStorage.setItem("siawSavedPairs",JSON.stringify(saved));
- updateSavedCount();
- renderSaved();
+function removeSaved(index){
+ const saved=savedPairs();saved.splice(index,1);
+ localStorage.setItem("siawSavedPairs",JSON.stringify(saved));updateSavedCount();renderSaved();
 }
-
 $("showSaved").addEventListener("click",renderSaved);
 
-function fixtureCard(item,simulated=false) {
- const kickoff = item.kickoff ?? item.timestamp ?? item.startTime;
-
- return `
-  <article class="fixture">
-   <div class="fixture-time">
-    ${escapeHTML(formatTime(kickoff))}
-    <span class="pill">${simulated ? "SIMULATED" : "SPORTYBET"}</span>
-   </div>
-   <div class="fixture-teams">
-    <div class="team">${escapeHTML(item.home || "Unknown home team")}</div>
-    <div class="vs">VS</div>
-    <div class="team away">${escapeHTML(item.away || "Unknown away team")}</div>
-   </div>
-   <div class="fixture-foot">
-    <span>${escapeHTML(item.sport_name || sportName(item.sport))}</span>
-    <span class="event-id">ID: ${escapeHTML(item.eventId || item.id || "Unavailable")}</span>
-   </div>
-  </article>
- `;
+function fixtureCard(item,simulated=false){
+ const kickoff=item.kickoff??item.timestamp??item.startTime;
+ return `<article class="fixture"><div class="fixture-time">${escapeHTML(formatTime(kickoff))} <span class="pill">${simulated?"SIMULATED":"SPORTYBET"}</span></div>
+  <div class="fixture-teams"><div class="team">${escapeHTML(item.home||"Unknown home team")}</div><div class="vs">VS</div><div class="team away">${escapeHTML(item.away||"Unknown away team")}</div></div>
+  <div class="fixture-foot"><span>${escapeHTML(item.sport_name||sportName(item.sport))}</span><span class="event-id">ID: ${escapeHTML(item.eventId||item.id||"Unavailable")}</span></div></article>`;
 }
-
-function groupFixtures(fixtures) {
- const groups = new Map();
-
- fixtures.forEach(item => {
-  const key = [
-   item.sport || "",
-   item.country || "",
-   item.league || "Competition unavailable"
-  ].join("|");
-
-  if(!groups.has(key)) {
-   groups.set(key,{
-    sport:item.sport,
-    country:item.country,
-    league:item.league || "Competition unavailable",
-    fixtures:[]
-   });
-  }
+function groupFixtures(fixtures){
+ const groups=new Map();
+ fixtures.forEach(item=>{
+  const key=[item.sport||"",item.country||"",item.league||"Competition unavailable"].join("|");
+  if(!groups.has(key))groups.set(key,{sport:item.sport,country:item.country,league:item.league||"Competition unavailable",fixtures:[]});
   groups.get(key).fixtures.push(item);
  });
-
- return Array.from(groups.values()).sort((a,b) =>
-  `${a.sport}${a.country}${a.league}`.localeCompare(
-   `${b.sport}${b.country}${b.league}`
-  )
- );
+ return Array.from(groups.values()).sort((a,b)=>`${a.sport}${a.country}${a.league}`.localeCompare(`${b.sport}${b.country}${b.league}`));
 }
-
-function renderFixtures(fixtures,elementId,emptyText,simulated=false) {
- const element = $(elementId);
-
- if(!Array.isArray(fixtures) || fixtures.length === 0) {
-  element.innerHTML = emptyMessage(emptyText);
-  return;
- }
-
- const groups = groupFixtures(fixtures);
-
- element.innerHTML = groups.map(group => `
-  <div class="competition">
-   <div class="competition-head">
-    <div>
-     <div class="competition-name">
-      ${escapeHTML(sportName(group.sport))} · ${escapeHTML(group.league)}
-     </div>
-     <div class="competition-country">
-      ${escapeHTML(group.country || "Country not supplied")}
-     </div>
-    </div>
-    <span class="competition-count">${group.fixtures.length} events</span>
-   </div>
-   ${group.fixtures.map(item => fixtureCard(item,simulated)).join("")}
-  </div>
- `).join("");
+function renderFixtures(fixtures,elementId,emptyText,simulated=false){
+ const element=$(elementId);
+ if(!Array.isArray(fixtures)||fixtures.length===0){element.innerHTML=emptyMessage(emptyText);return;}
+ element.innerHTML=groupFixtures(fixtures).map(group=>`<div class="competition">
+  <div class="competition-head"><div><div class="competition-name">${escapeHTML(sportName(group.sport))} · ${escapeHTML(group.league)}</div>
+  <div class="competition-country">${escapeHTML(group.country||"Country not supplied")}</div></div>
+  <span class="competition-count">${group.fixtures.length} events</span></div>
+  ${group.fixtures.map(item=>fixtureCard(item,simulated)).join("")}</div>`).join("");
 }
-
-function renderReport(data) {
- const historyEnabled =
-  data.history_enabled === true ? "Yes" :
-  data.history_enabled === false ? "No" :
-  "Not reported";
-
- const archiveCount =
-  data.historical_archive_fixture_count ??
-  data.historical_archive_valid_fixtures_for_date ??
-  data.history_fixtures_found ??
-  "Not reported";
-
- const historyAvailable =
-  data.history_date_available === true ? "Yes" :
-  data.history_date_available === false ? "No" :
-  "Not reported";
-
- const windowData = data.history_window;
- let historyWindow = "Not reported";
-
- if(windowData && typeof windowData === "object") {
-  historyWindow = [
-   windowData.earliest ? `Earliest: ${windowData.earliest}` : null,
-   windowData.latest ? `Latest: ${windowData.latest}` : null,
-   windowData.today ? `Today: ${windowData.today}` : null
-  ].filter(Boolean).join(" · ") || "Window details unavailable";
- } else if(windowData) {
-  historyWindow = String(windowData);
- }
-
- $("scanReport").innerHTML = `
-  <strong>Source:</strong> ${escapeHTML(data.source || "SportyBet Ghana direct catalogue")}<br>
-  <strong>Date:</strong> ${escapeHTML(data.date || "")}<br>
-  <strong>Sports:</strong> ${escapeHTML((data.selected_sports || []).map(sportName).join(", "))}<br>
-  <strong>Catalogue pages loaded:</strong> ${escapeHTML(data.pages_loaded ?? "Not reported")}<br>
-  <strong>Catalogue events received:</strong> ${escapeHTML(data.catalogue_events_received ?? "Not reported")}<br>
-  <strong>Pagination complete:</strong> ${data.pagination_complete ? "Yes" : "No"}<br>
-  <strong>Virtual events excluded:</strong> ${escapeHTML(data.virtual_events_excluded ?? "Not reported")}<br>
-  <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count ?? "Not reported")}<br>
-  <hr>
-  <strong>FIXTURE ARCHIVE</strong><br>
-  <strong>Archive enabled:</strong> ${historyEnabled}<br>
-  <strong>Archive status:</strong> ${escapeHTML(data.history_status || "Not reported")}<br>
+function renderReport(data){
+ const historyEnabled=data.history_enabled===true?"Yes":data.history_enabled===false?"No":"Not reported";
+ const archiveCount=data.historical_archive_fixture_count??data.historical_archive_valid_fixtures_for_date??data.history_fixtures_found??"Not reported";
+ const historyAvailable=data.history_date_available===true?"Yes":data.history_date_available===false?"No":"Not reported";
+ const windowData=data.history_window;let historyWindow="Not reported";
+ if(windowData&&typeof windowData==="object"){
+  historyWindow=[windowData.earliest?`Earliest: ${windowData.earliest}`:null,windowData.latest?`Latest: ${windowData.latest}`:null,windowData.today?`Today: ${windowData.today}`:null].filter(Boolean).join(" · ")||"Window details unavailable";
+ }else if(windowData)historyWindow=String(windowData);
+ $("scanReport").innerHTML=`<strong>Source:</strong> ${escapeHTML(data.source||"SportyBet Ghana direct catalogue")}<br>
+  <strong>Date:</strong> ${escapeHTML(data.date||"")}<br>
+  <strong>Sports:</strong> ${escapeHTML((data.selected_sports||[]).map(sportName).join(", "))}<br>
+  <strong>Catalogue pages loaded:</strong> ${escapeHTML(data.pages_loaded??"Not reported")}<br>
+  <strong>Catalogue events received:</strong> ${escapeHTML(data.catalogue_events_received??"Not reported")}<br>
+  <strong>Pagination complete:</strong> ${data.pagination_complete?"Yes":"No"}<br>
+  <strong>Virtual events excluded:</strong> ${escapeHTML(data.virtual_events_excluded??"Not reported")}<br>
+  <strong>Simulated fixtures separated:</strong> ${escapeHTML(data.simulated_fixture_count??"Not reported")}<br><hr>
+  <strong>FIXTURE ARCHIVE</strong><br><strong>Archive enabled:</strong> ${historyEnabled}<br>
+  <strong>Archive status:</strong> ${escapeHTML(data.history_status||"Not reported")}<br>
   <strong>Archived fixtures for this date:</strong> ${escapeHTML(archiveCount)}<br>
   <strong>Historical date available:</strong> ${historyAvailable}<br>
-  <strong>Last archive update:</strong> ${escapeHTML(formatArchiveTime(data.historical_archive_last_updated || data.history_last_updated))}<br>
+  <strong>Last archive update:</strong> ${escapeHTML(formatArchiveTime(data.historical_archive_last_updated||data.history_last_updated))}<br>
   <strong>Archive window:</strong> ${escapeHTML(historyWindow)}<br>
-  <strong>Fixture data source:</strong> ${escapeHTML(data.fixture_data_source || "Not reported")}<br>
- `;
+  <strong>Fixture data source:</strong> ${escapeHTML(data.fixture_data_source||"Not reported")}<br>`;
 }
-
-function renderErrors(errors) {
- const panel = $("errorPanel");
-
- if(!Array.isArray(errors) || errors.length === 0) {
-  panel.classList.add("hidden");
-  $("errorResults").innerHTML = "";
-  return;
- }
-
+function renderErrors(errors){
+ const panel=$("errorPanel");
+ if(!Array.isArray(errors)||!errors.length){panel.classList.add("hidden");$("errorResults").innerHTML="";return;}
  panel.classList.remove("hidden");
- $("errorResults").innerHTML = errors.map(error => `
-  <div class="error-item">${escapeHTML(error)}</div>
- `).join("");
+ $("errorResults").innerHTML=errors.map(error=>`<div class="error-item">${escapeHTML(error)}</div>`).join("");
 }
-
-function renderResults(data) {
+function renderResults(data){
  $("results").classList.remove("hidden");
-
- const verified = Array.isArray(data.verified) ? data.verified : [];
- const potential = Array.isArray(data.potential) ? data.potential : [];
- const review = Array.isArray(data.review) ? data.review : [];
- const fixtures = Array.isArray(data.fixtures) ? data.fixtures : [];
- const simulated = Array.isArray(data.simulated_fixtures)
-  ? data.simulated_fixtures : [];
-
- currentVerified = verified;
- currentPotential = potential;
- currentReview = review;
-
- $("totalCount").textContent = data.total_fixtures ?? fixtures.length;
- $("verifiedCount").textContent = data.verified_count ?? verified.length;
- $("potentialCount").textContent = data.potential_count ?? potential.length;
- $("reviewCount").textContent = data.review_count ?? review.length;
-
+ const verified=Array.isArray(data.verified)?data.verified:[];
+ const potential=Array.isArray(data.potential)?data.potential:[];
+ const review=Array.isArray(data.review)?data.review:[];
+ const fixtures=Array.isArray(data.fixtures)?data.fixtures:[];
+ const simulated=Array.isArray(data.simulated_fixtures)?data.simulated_fixtures:[];
+ currentVerified=verified;currentPotential=potential;currentReview=review;
+ $("totalCount").textContent=data.total_fixtures??fixtures.length;
+ $("verifiedCount").textContent=data.verified_count??verified.length;
+ $("potentialCount").textContent=data.potential_count??potential.length;
+ $("reviewCount").textContent=data.review_count??review.length;
  renderReport(data);
-
- $("verifiedResults").innerHTML = verified.length
-  ? verified.map((item,index) => pairCard(item,"verified",index)).join("")
-  : emptyMessage("No verified duplicate entries were found.");
-
- $("potentialResults").innerHTML = potential.length
-  ? potential.map((item,index) => pairCard(item,"potential",index)).join("")
-  : emptyMessage("No potential alternate representations were found.");
-
- $("reviewResults").innerHTML = review.length
-  ? review.map((item,index) => pairCard(item,"review",index)).join("")
-  : emptyMessage("No fixtures currently require review.");
-
- renderFixtures(
-  fixtures,
-  "fixtureResults",
-  "No SportyBet fixtures were returned for this date and sport selection."
- );
-
- $("simulatedSection").classList.toggle("hidden",simulated.length === 0);
-
- renderFixtures(
-  simulated,
-  "simulatedResults",
-  "No simulated fixtures were returned.",
-  true
- );
-
+ $("verifiedResults").innerHTML=verified.length?verified.map((item,index)=>pairCard(item,"verified",index)).join(""):emptyMessage("No verified duplicate entries were found.");
+ $("potentialResults").innerHTML=potential.length?potential.map((item,index)=>pairCard(item,"potential",index)).join(""):emptyMessage("No potential alternate representations were found.");
+ $("reviewResults").innerHTML=review.length?review.map((item,index)=>pairCard(item,"review",index)).join(""):emptyMessage("No fixtures currently require review.");
+ renderFixtures(fixtures,"fixtureResults","No SportyBet fixtures were returned for this date and sport selection.");
+ $("simulatedSection").classList.toggle("hidden",simulated.length===0);
+ renderFixtures(simulated,"simulatedResults","No simulated fixtures were returned.",true);
  renderErrors(data.errors);
 }
 
 /* DIRECT SPORTYBET SCANNING */
-
-async function scanFixtures() {
- const date = dateInput.value;
- const sports = selectedSports();
-
- if(!currentSession) {
-  showStatus("Please sign in before scanning.","error");
-  showLogin();
-  return;
- }
-
- if(!date) {
-  showStatus("Please select a fixture date.","error");
-  return;
- }
-
- if(date < dateInput.min || date > dateInput.max) {
-  showStatus("Choose a date within seven days before or after today.","error");
-  return;
- }
-
- if(sports.length === 0) {
-  showStatus("Select at least one sport.","error");
-  return;
- }
-
- scanButton.disabled = true;
- scanButton.textContent = "SCANNING...";
+async function scanFixtures(){
+ const date=dateInput.value,sports=selectedSports();
+ if(!currentSession){showStatus("Please sign in before scanning.","error");showLogin();return;}
+ if(!date){showStatus("Please select a fixture date.","error");return;}
+ if(date<dateInput.min||date>dateInput.max){showStatus("Choose a date within seven days before or after today.","error");return;}
+ if(!sports.length){showStatus("Select at least one sport.","error");return;}
+ scanButton.disabled=true;scanButton.textContent="SCANNING...";
  $("results").classList.add("hidden");
  showStatus("Connecting directly to the SportyBet Ghana catalogue. Please wait.");
-
- try {
-  const {data:sessionData,error:sessionError} =
-   await supabaseClient.auth.getSession();
-
-  if(sessionError) throw sessionError;
-
-  const session = sessionData.session;
-
-  if(!session || !session.access_token) {
-   showLogin();
-   throw new Error("Your login session has expired. Please sign in again.");
+ try{
+  const {data:sessionData,error:sessionError}=await supabaseClient.auth.getSession();
+  if(sessionError)throw sessionError;
+  const session=sessionData.session;
+  if(!session||!session.access_token){
+   showLogin();throw new Error("Your login session has expired. Please sign in again.");
   }
-
-  currentSession = session;
-
-  const response = await fetch(API_ENDPOINT,{
+  currentSession=session;
+  const response=await fetch(API_ENDPOINT,{
    method:"POST",
-   headers:{
-    "Content-Type":"application/json",
-    "Accept":"application/json",
-    "Authorization":`Bearer ${session.access_token}`
-   },
-   body:JSON.stringify({date,sports}),
-   cache:"no-store"
+   headers:{"Content-Type":"application/json","Accept":"application/json","Authorization":`Bearer ${session.access_token}`},
+   body:JSON.stringify({date,sports}),cache:"no-store"
   });
-
-  const raw = await response.text();
-  let data;
-
-  try {
-   data = raw ? JSON.parse(raw) : {};
-  } catch {
-   const preview = raw
-    ? raw.slice(0,250).replace(/\s+/g," ").trim()
-    : "The server returned an empty response.";
-
-   throw new Error(
-    `The server did not return valid JSON (HTTP ${response.status}). ${preview}`
-   );
+  const raw=await response.text();let data;
+  try{data=raw?JSON.parse(raw):{};}
+  catch{
+   const preview=raw?raw.slice(0,250).replace(/\s+/g," ").trim():"The server returned an empty response.";
+   throw new Error(`The server did not return valid JSON (HTTP ${response.status}). ${preview}`);
   }
-
-  if(response.status === 401) {
-   await supabaseClient.auth.signOut();
-   showLogin();
+  if(response.status===401){
+   await supabaseClient.auth.signOut();showLogin();
    throw new Error("Your login session is invalid or expired. Please sign in again.");
   }
-
-  if(response.status === 403) {
-   showLogin();
-   throw new Error("Your account is not approved to use the scanner.");
-  }
-
-  if(!response.ok || data.ok === false) {
-   throw new Error(data.error || `Server error: HTTP ${response.status}`);
-  }
-
-  if(!data || typeof data !== "object" || Array.isArray(data)) {
-   throw new Error("The SportyBet service returned an unexpected response format.");
-  }
-
-  latestData = data;
-  renderResults(data);
-
-  const total = Number(data.total_fixtures ?? 0);
-  const verified = Number(data.verified_count ?? 0);
-  const potential = Number(data.potential_count ?? 0);
-  const review = Number(data.review_count ?? 0);
-
-  if(total === 0) {
-   showStatus(
-    "The SportyBet catalogue scan completed, but no real fixtures were found for this date and sport selection.",
-    "success"
-   );
-  } else {
-   showStatus(
-    `Scan completed. ${total} real SportyBet fixtures found. ${verified} verified duplicate(s), ${potential} potential match(es), and ${review} requiring review.`,
-    "success"
-   );
-  }
-
- } catch(error) {
-  showStatus(error.message || "An unexpected error occurred.","error");
- } finally {
-  scanButton.disabled = false;
-  scanButton.textContent = "SCAN FIXTURES";
- }
+  if(response.status===403){showLogin();throw new Error("Your account is not approved to use the scanner.");}
+  if(!response.ok||data.ok===false)throw new Error(data.error||`Server error: HTTP ${response.status}`);
+  if(!data||typeof data!=="object"||Array.isArray(data))throw new Error("The SportyBet service returned an unexpected response format.");
+  latestData=data;renderResults(data);
+  const total=Number(data.total_fixtures??0),verified=Number(data.verified_count??0),potential=Number(data.potential_count??0),review=Number(data.review_count??0);
+  if(total===0)showStatus("The SportyBet catalogue scan completed, but no real fixtures were found for this date and sport selection.","success");
+  else showStatus(`Scan completed. ${total} real SportyBet fixtures found. ${verified} verified duplicate(s), ${potential} potential match(es), and ${review} requiring review.`,"success");
+ }catch(error){
+  console.error("Scan error:",error);
+  showStatus(error.message||"An unexpected error occurred.","error");
+ }finally{scanButton.disabled=false;scanButton.textContent="SCAN FIXTURES";}
 }
-
 scanButton.addEventListener("click",scanFixtures);
-
 updateSportSelection();
 updateSavedCount();
 initializeAuthentication();
