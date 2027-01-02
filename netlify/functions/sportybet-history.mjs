@@ -1,3 +1,4 @@
+
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const ENDPOINT =
@@ -741,6 +742,17 @@ async function fetchSportHistory(sportKey, date) {
       };
 
       terminationReason = "request_failed";
+
+      error.paginationDiagnostics = {
+        batchesCompleted,
+        paginationComplete: false,
+        paginationTerminationReason: terminationReason,
+        batches,
+        failedBatch,
+        diagnostics,
+        referenceRowsReceived
+      };
+
       throw error;
     }
 
@@ -858,36 +870,81 @@ async function fetchSportHistory(sportKey, date) {
       referenceRows: batchReferenceRows
     });
 
-    if (!moreEventsIsTrue) {
+    /*
+     * Only an explicit boolean false confirms that
+     * SportyBet has no more pages to return.
+     *
+     * Missing or invalid pagination information must
+     * never cause an incomplete archive to be saved.
+     */
+
+    if (moreEventsRaw === false) {
       paginationComplete = true;
-
-      if (moreEventsRaw === false) {
-        terminationReason = "more_events_false";
-      } else if (moreEventsRaw === undefined) {
-        terminationReason =
-          "more_events_missing_or_undefined";
-      } else {
-        terminationReason =
-          "more_events_not_boolean_true";
-      }
-
+      terminationReason = "more_events_false";
       break;
+    }
+
+    if (moreEventsRaw !== true) {
+      terminationReason =
+        moreEventsRaw === undefined
+          ? "more_events_missing_or_undefined"
+          : "more_events_not_boolean";
+
+      const error = new Error(
+        `${config.name}: SportyBet did not provide a valid pagination completion signal. No incomplete archive was saved.`
+      );
+
+      error.paginationDiagnostics = {
+        batchesCompleted,
+        paginationComplete: false,
+        paginationTerminationReason: terminationReason,
+        batches,
+        failedBatch,
+        diagnostics,
+        referenceRowsReceived
+      };
+
+      throw error;
     }
 
     if (!nextCursor) {
       terminationReason = "missing_cursor";
 
-      throw new Error(
-        `${config.name}: pagination cursor was missing.`
+      const error = new Error(
+        `${config.name}: pagination cursor was missing. No incomplete archive was saved.`
       );
+
+      error.paginationDiagnostics = {
+        batchesCompleted,
+        paginationComplete: false,
+        paginationTerminationReason: terminationReason,
+        batches,
+        failedBatch,
+        diagnostics,
+        referenceRowsReceived
+      };
+
+      throw error;
     }
 
     if (usedCursors.has(nextCursor)) {
       terminationReason = "repeated_cursor";
 
-      throw new Error(
-        `${config.name}: pagination cursor was repeated.`
+      const error = new Error(
+        `${config.name}: pagination cursor was repeated. No incomplete archive was saved.`
       );
+
+      error.paginationDiagnostics = {
+        batchesCompleted,
+        paginationComplete: false,
+        paginationTerminationReason: terminationReason,
+        batches,
+        failedBatch,
+        diagnostics,
+        referenceRowsReceived
+      };
+
+      throw error;
     }
 
     usedCursors.add(nextCursor);
