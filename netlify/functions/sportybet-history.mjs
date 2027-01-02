@@ -1,4 +1,3 @@
-
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const ENDPOINT =
@@ -67,6 +66,225 @@ function jsonResponse(statusCode, body) {
     body: JSON.stringify(body)
   };
 }
+
+/* -------------------------------------------------------
+   SUPABASE AUTHENTICATION AND ACCOUNT APPROVAL
+------------------------------------------------------- */
+
+async function authorizeRequest(event) {
+  const supabaseUrl = String(
+    process.env.SUPABASE_URL || ""
+  ).replace(/\/+$/, "");
+
+  const publishableKey = String(
+    process.env.SUPABASE_PUBLISHABLE_KEY || ""
+  ).trim();
+
+  if (!supabaseUrl || !publishableKey) {
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Authentication service is not configured."
+      })
+    };
+  }
+
+  const headers = event?.headers || {};
+
+  const authorizationEntry = Object.entries(headers)
+    .find(([key]) => key.toLowerCase() === "authorization");
+
+  const authorization = String(
+    authorizationEntry?.[1] || ""
+  ).trim();
+
+  const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
+
+  if (!tokenMatch) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "Please sign in to use the scanner."
+      })
+    };
+  }
+
+  const accessToken = tokenMatch[1].trim();
+
+  if (!accessToken) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "Your login session is invalid."
+      })
+    };
+  }
+
+  let userResponse;
+
+  try {
+    userResponse = await fetch(
+      `${supabaseUrl}/auth/v1/user`,
+      {
+        method: "GET",
+        headers: {
+          apikey: publishableKey,
+          Authorization: `Bearer ${accessToken}`
+        },
+        signal: AbortSignal.timeout(10000)
+      }
+    );
+  } catch (error) {
+    console.error(
+      "Supabase user verification request failed:",
+      error?.message || String(error)
+    );
+
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Could not contact the authentication service."
+      })
+    };
+  }
+
+  if (!userResponse.ok) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "Your session is invalid or has expired. Please sign in again."
+      })
+    };
+  }
+
+  let user;
+
+  try {
+    user = await userResponse.json();
+  } catch {
+    user = null;
+  }
+
+  if (!user?.id) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "Could not verify your account."
+      })
+    };
+  }
+
+  let profileResponse;
+
+  try {
+    const profileUrl = new URL(
+      `${supabaseUrl}/rest/v1/profiles`
+    );
+
+    profileUrl.searchParams.set("id", `eq.${user.id}`);
+    profileUrl.searchParams.set(
+      "select",
+      "id,role,approval_status"
+    );
+
+    profileResponse = await fetch(profileUrl.toString(), {
+      method: "GET",
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json"
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+  } catch (error) {
+    console.error(
+      "Supabase profile verification request failed:",
+      error?.message || String(error)
+    );
+
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Could not check your account approval."
+      })
+    };
+  }
+
+  if (!profileResponse.ok) {
+    console.error(
+      "Supabase profile verification returned HTTP",
+      profileResponse.status
+    );
+
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Account approval could not be verified."
+      })
+    };
+  }
+
+  let profiles;
+
+  try {
+    profiles = await profileResponse.json();
+  } catch {
+    profiles = [];
+  }
+
+  const profile = Array.isArray(profiles)
+    ? profiles[0]
+    : null;
+
+  if (!profile) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: "Your account profile was not found."
+      })
+    };
+  }
+
+  if (profile.approval_status !== "approved") {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        approval_status: profile.approval_status || "pending",
+        error: "Your account has not been approved yet."
+      })
+    };
+  }
+
+  if (!["user", "admin"].includes(profile.role)) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: "Your account does not have permission to use the scanner."
+      })
+    };
+  }
+
+  return {
+    ok: true,
+    userId: user.id,
+    role: profile.role
+  };
+}
+
+/* -------------------------------------------------------
+   DATE AND TIMESTAMP HELPERS
+------------------------------------------------------- */
 
 function validDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -151,6 +369,10 @@ function isCompleted(event) {
 
   return status === 4 || matchStatus === "ended";
 }
+
+/* -------------------------------------------------------
+   HISTORICAL EVENT NORMALIZATION
+------------------------------------------------------- */
 
 function normalizeHistoricalEvent(
   event,
@@ -237,6 +459,10 @@ function normalizeHistoricalEvent(
     raw: event
   };
 }
+
+/* -------------------------------------------------------
+   HISTORICAL DATA DIAGNOSTICS
+------------------------------------------------------- */
 
 function createDiagnostics() {
   return {
@@ -344,10 +570,10 @@ function referenceDiagnosticRecord(
   };
 }
 
-/*
- * Keep the existing SportyBet request parameters.
- * This function now also returns request and response metadata.
- */
+/* -------------------------------------------------------
+   SPORTYBET HISTORICAL REQUEST
+------------------------------------------------------- */
+
 async function fetchBatch(config, date, cursor) {
   const bounds = getDayBounds(date);
 
@@ -457,6 +683,10 @@ function getReferenceIdsFromRows(rows) {
     )
   }));
 }
+
+/* -------------------------------------------------------
+   FETCH ALL HISTORICAL PAGES FOR ONE SPORT
+------------------------------------------------------- */
 
 async function fetchSportHistory(sportKey, date) {
   const config = SPORTS[sportKey];
@@ -755,6 +985,10 @@ async function fetchSportHistory(sportKey, date) {
   };
 }
 
+/* -------------------------------------------------------
+   SAVE HISTORICAL ARCHIVE
+------------------------------------------------------- */
+
 async function saveSportArchive(store, result) {
   const key =
     `results/${result.date}/${result.sport}.json`;
@@ -851,6 +1085,10 @@ async function saveSportArchive(store, result) {
   };
 }
 
+/* -------------------------------------------------------
+   MAIN HISTORICAL FUNCTION
+------------------------------------------------------- */
+
 export const handler = async event => {
   const startedAt = Date.now();
 
@@ -859,6 +1097,16 @@ export const handler = async event => {
       ok: false,
       error: "Use GET to retrieve historical results."
     });
+  }
+
+  /* -----------------------------------------------
+     VERIFY LOGIN AND APPROVAL BEFORE ANY WORK
+  ----------------------------------------------- */
+
+  const authorization = await authorizeRequest(event);
+
+  if (!authorization.ok) {
+    return authorization.response;
   }
 
   try {
