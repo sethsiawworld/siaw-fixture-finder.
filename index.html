@@ -18,7 +18,7 @@ h3{margin-top:0}
 .panel{background:#111a2b;border:1px solid #263550;border-radius:13px;padding:16px;margin:14px 0}
 label{display:block;color:#aebbd1;font-size:13px;margin-bottom:7px}
 input,button{font:inherit;border-radius:9px;padding:12px;border:1px solid #344563}
-input[type="date"]{background:#080f1d;color:white;width:100%;margin-bottom:12px}
+input[type="date"],input[type="email"],input[type="password"]{background:#080f1d;color:white;width:100%;margin-bottom:12px}
 button{background:#e4b84f;color:#111827;font-weight:bold;border:0;cursor:pointer}
 button:disabled{opacity:.5;cursor:wait}
 .secondary{background:#263550;color:#edf2ff}
@@ -75,6 +75,15 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 .report strong{color:#edf2ff}
 .error-item{color:#ff9292;font-size:12px;padding:8px 0;border-bottom:1px solid #49303a;overflow-wrap:anywhere}
 .footer{text-align:center;padding:22px 10px;color:#8794a5;font-size:10px;line-height:1.8}
+.auth-panel{max-width:440px;margin:55px auto}
+.auth-panel h2{margin-top:0}
+.auth-note{font-size:12px;color:#9eacc5;line-height:1.6}
+.auth-status{font-size:13px;line-height:1.6;margin-top:12px;color:#e4b84f}
+.auth-status.error{color:#ff8585}
+.auth-status.success{color:#6de0a8}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.account-label{font-size:12px;color:#aebbd1;overflow-wrap:anywhere}
+.logout-button{padding:9px 13px}
 @media(max-width:420px){
  body{padding:12px}
  .stats{gap:6px}
@@ -82,12 +91,71 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
  .stat strong{font-size:19px}
  .sport-grid{grid-template-columns:1fr 1fr}
  .fixture-teams{grid-template-columns:1fr 28px 1fr}
+ .auth-panel{margin:25px auto}
 }
 </style>
 </head>
 
 <body>
 <main>
+
+<!-- LOGIN SCREEN -->
+<section id="loginScreen" class="panel auth-panel">
+ <h1>SIAW DUPLICATE SCANNER</h1>
+ <div class="sub">SECURE ACCOUNT LOGIN</div>
+
+ <h2>Sign in</h2>
+ <p class="auth-note">
+  Sign in with your registered Supabase email address and password
+  to access the scanner.
+ </p>
+
+ <form id="loginForm">
+  <label for="loginEmail">EMAIL ADDRESS</label>
+  <input
+   type="email"
+   id="loginEmail"
+   autocomplete="username"
+   placeholder="Enter your email address"
+   required
+  >
+
+  <label for="loginPassword">PASSWORD</label>
+  <input
+   type="password"
+   id="loginPassword"
+   autocomplete="current-password"
+   placeholder="Enter your password"
+   required
+  >
+
+  <button id="loginButton" type="submit" style="width:100%">
+   SIGN IN
+  </button>
+ </form>
+
+ <div id="authStatus" class="auth-status">
+  Please sign in to continue.
+ </div>
+
+ <p class="auth-note">
+  Only approved accounts can use the scanner. If your account has not
+  been approved, contact the administrator.
+ </p>
+</section>
+
+<!-- SCANNER APPLICATION -->
+<div id="appShell" class="hidden">
+
+<div class="topbar">
+ <div>
+  <div class="account-label">SIGNED IN AS</div>
+  <div class="account-label" id="accountEmail"></div>
+ </div>
+ <button id="logoutButton" class="secondary logout-button">
+  LOG OUT
+ </button>
+</div>
 
 <h1>SIAW DUPLICATE SCANNER</h1>
 <div class="sub">SPORTYBET GHANA FIXTURE SCANNER · Direct catalogue source</div>
@@ -187,6 +255,7 @@ The backend checks separate SportyBet event records, fixture identity, competiti
 </section>
 
 </section>
+</div>
 
 <footer class="footer">
 SIAW DUPLICATE SCANNER<br>
@@ -196,8 +265,30 @@ Fixture discovery and comparison only
 
 </main>
 
+<!-- Supabase JavaScript library -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <script>
 "use strict";
+
+/* --------------------------------------------------
+   SUPABASE CONFIGURATION
+   -------------------------------------------------- */
+
+const SUPABASE_URL = "https://yuhhssifvfwtnixecioh.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_ZPW5EhabCgEEOc9Kvc7x9g_Ti0Ih5C9";
+
+const supabaseClient = window.supabase.createClient(
+ SUPABASE_URL,
+ SUPABASE_PUBLISHABLE_KEY,
+ {
+  auth:{
+   persistSession:true,
+   autoRefreshToken:true,
+   detectSessionInUrl:true
+  }
+ }
+);
 
 const API_ENDPOINT = "/.netlify/functions/oddsrelay-multisport";
 
@@ -216,6 +307,208 @@ const SPORT_NAMES = {
 
 const $ = id => document.getElementById(id);
 
+const loginScreen = $("loginScreen");
+const appShell = $("appShell");
+const loginForm = $("loginForm");
+const loginButton = $("loginButton");
+const logoutButton = $("logoutButton");
+const authStatus = $("authStatus");
+
+let currentSession = null;
+let authCheckInProgress = false;
+let latestData = null;
+let currentVerified = [];
+let currentPotential = [];
+let currentReview = [];
+
+function showAuthStatus(message,type="") {
+ authStatus.textContent = message;
+ authStatus.className = "auth-status";
+ if(type) authStatus.classList.add(type);
+}
+
+function showLogin() {
+ currentSession = null;
+ appShell.classList.add("hidden");
+ loginScreen.classList.remove("hidden");
+ $("accountEmail").textContent = "";
+ $("results").classList.add("hidden");
+}
+
+function showScanner(session) {
+ currentSession = session;
+ loginScreen.classList.add("hidden");
+ appShell.classList.remove("hidden");
+ $("accountEmail").textContent = session.user.email || "Signed-in account";
+}
+
+/* --------------------------------------------------
+   LOGIN AND ACCOUNT APPROVAL
+   -------------------------------------------------- */
+
+async function checkApprovedAccount(session) {
+ if(!session || !session.user) {
+  showLogin();
+  return false;
+ }
+
+ try {
+  const {data:profile,error} = await supabaseClient
+   .from("profiles")
+   .select("role,approval_status")
+   .eq("id",session.user.id)
+   .maybeSingle();
+
+  if(error) {
+   console.error("Profile check failed:",error);
+   showLogin();
+   showAuthStatus(
+    "We could not verify your account approval. Please try signing in again. If this continues, contact the administrator.",
+    "error"
+   );
+   return false;
+  }
+
+  if(!profile) {
+   showLogin();
+   showAuthStatus(
+    "Your account profile could not be found. Please contact the administrator.",
+    "error"
+   );
+   return false;
+  }
+
+  if(!["user","admin"].includes(profile.role) ||
+     profile.approval_status !== "approved") {
+   showLogin();
+   showAuthStatus(
+    "Your account has not been approved for scanner access.",
+    "error"
+   );
+   return false;
+  }
+
+  showScanner(session);
+  return true;
+
+ } catch(error) {
+  console.error("Account approval check error:",error);
+  showLogin();
+  showAuthStatus(
+   "Unable to verify your account. Please check your connection and try again.",
+   "error"
+  );
+  return false;
+ }
+}
+
+loginForm.addEventListener("submit",async event => {
+ event.preventDefault();
+
+ const email = $("loginEmail").value.trim();
+ const password = $("loginPassword").value;
+
+ if(!email || !password) {
+  showAuthStatus("Enter your email address and password.","error");
+  return;
+ }
+
+ loginButton.disabled = true;
+ loginButton.textContent = "SIGNING IN...";
+ showAuthStatus("Checking your login details...");
+
+ try {
+  const {data,error} = await supabaseClient.auth.signInWithPassword({
+   email,
+   password
+  });
+
+  if(error) throw error;
+
+  if(!data.session) {
+   throw new Error("Supabase did not return a valid login session.");
+  }
+
+  showAuthStatus("Login successful. Checking account approval...");
+
+  const approved = await checkApprovedAccount(data.session);
+
+  if(approved) {
+   showAuthStatus("You are signed in.","success");
+   loginForm.reset();
+  }
+
+ } catch(error) {
+  console.error("Login error:",error);
+  showLogin();
+  showAuthStatus(
+   error.message || "Login failed. Please check your email and password.",
+   "error"
+  );
+ } finally {
+  loginButton.disabled = false;
+  loginButton.textContent = "SIGN IN";
+ }
+});
+
+logoutButton.addEventListener("click",async () => {
+ logoutButton.disabled = true;
+
+ try {
+  const {error} = await supabaseClient.auth.signOut();
+  if(error) throw error;
+
+  showLogin();
+  showAuthStatus("You have been logged out.","success");
+
+ } catch(error) {
+  console.error("Logout error:",error);
+  showStatus("Logout failed. Please try again.","error");
+ } finally {
+  logoutButton.disabled = false;
+ }
+});
+
+/* Restore a saved login session when the page opens. */
+async function initializeAuthentication() {
+ showLogin();
+ showAuthStatus("Checking for an existing login session...");
+
+ try {
+  const {data,error} = await supabaseClient.auth.getSession();
+
+  if(error) throw error;
+
+  if(data.session) {
+   showAuthStatus("Existing session found. Checking approval...");
+   await checkApprovedAccount(data.session);
+  } else {
+   showLogin();
+   showAuthStatus("Please sign in to continue.");
+  }
+
+ } catch(error) {
+  console.error("Session initialization error:",error);
+  showLogin();
+  showAuthStatus(
+   "Unable to check your login session. Refresh the page and try again.",
+   "error"
+  );
+ }
+}
+
+supabaseClient.auth.onAuthStateChange((event,session) => {
+ if(event === "SIGNED_OUT") {
+  showLogin();
+  showAuthStatus("You have been logged out.");
+  return;
+ }
+
+ if(event === "TOKEN_REFRESHED" && session) {
+  currentSession = session;
+ }
+});
+
 const dateInput = $("fixtureDate");
 const scanButton = $("scanButton");
 const statusBox = $("status");
@@ -224,11 +517,6 @@ const allSportsCheckbox = $("allSportsCheckbox");
 const sportInputs = Array.from(
  document.querySelectorAll('input[name="sport"]')
 );
-
-let latestData = null;
-let currentVerified = [];
-let currentPotential = [];
-let currentReview = [];
 
 function localDateString(date = new Date()) {
  return [
@@ -715,6 +1003,12 @@ async function scanFixtures() {
  const date = dateInput.value;
  const sports = selectedSports();
 
+ if(!currentSession) {
+  showStatus("Please sign in before scanning.","error");
+  showLogin();
+  return;
+ }
+
  if(!date) {
   showStatus("Please select a fixture date.","error");
   return;
@@ -740,11 +1034,27 @@ async function scanFixtures() {
  );
 
  try {
+  /* Get the latest access token before every scan. */
+  const {data:sessionData,error:sessionError} =
+   await supabaseClient.auth.getSession();
+
+  if(sessionError) throw sessionError;
+
+  const session = sessionData.session;
+
+  if(!session || !session.access_token) {
+   showLogin();
+   throw new Error("Your login session has expired. Please sign in again.");
+  }
+
+  currentSession = session;
+
   const response = await fetch(API_ENDPOINT,{
    method:"POST",
    headers:{
     "Content-Type":"application/json",
-    "Accept":"application/json"
+    "Accept":"application/json",
+    "Authorization":`Bearer ${session.access_token}`
    },
    body:JSON.stringify({date,sports}),
    cache:"no-store"
@@ -764,6 +1074,17 @@ async function scanFixtures() {
    throw new Error(
     `The server did not return valid JSON (HTTP ${response.status}). ${preview}`
    );
+  }
+
+  if(response.status === 401) {
+   await supabaseClient.auth.signOut();
+   showLogin();
+   throw new Error("Your login session is invalid or expired. Please sign in again.");
+  }
+
+  if(response.status === 403) {
+   showLogin();
+   throw new Error("Your account is not approved to use the scanner.");
   }
 
   if(!response.ok || data.ok === false) {
@@ -811,6 +1132,9 @@ scanButton.addEventListener("click",scanFixtures);
 
 updateSportSelection();
 updateSavedCount();
+
+/* Start the login/session check. */
+initializeAuthentication();
 </script>
 
 </body>
