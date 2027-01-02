@@ -22,6 +22,8 @@ input[type="date"],input[type="email"],input[type="password"]{background:#080f1d
 button{background:#e4b84f;color:#111827;font-weight:bold;border:0;cursor:pointer}
 button:disabled{opacity:.5;cursor:wait}
 .secondary{background:#263550;color:#edf2ff}
+.danger{background:#71333d;color:#fff}
+.approve-button{background:#187b56;color:#fff}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
 .stat{background:#0b1424;border-radius:9px;padding:12px;text-align:center}
 .stat strong{display:block;font-size:23px;color:#e4b84f}
@@ -84,6 +86,26 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
 .topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
 .account-label{font-size:12px;color:#aebbd1;overflow-wrap:anywhere}
 .logout-button{padding:9px 13px}
+
+/* ADMIN DASHBOARD */
+.admin-panel{border:1px solid #a98232;background:#111a2b}
+.admin-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.admin-heading h3{margin:0;color:#e4b84f}
+.admin-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:14px 0}
+.admin-tabs button{background:#263550;color:#edf2ff;padding:10px 5px;font-size:11px}
+.admin-tabs button.active{background:#e4b84f;color:#111827}
+.admin-user{background:#0b1424;border:1px solid #263550;border-radius:10px;padding:12px;margin:10px 0}
+.admin-user-email{font-size:13px;font-weight:bold;overflow-wrap:anywhere}
+.admin-user-meta{font-size:11px;color:#9eacc5;line-height:1.7;margin-top:6px}
+.admin-user-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.admin-user-actions button{padding:9px 12px;font-size:11px}
+.admin-status{font-size:12px;line-height:1.6;color:#e4b84f;margin-top:10px;overflow-wrap:anywhere}
+.admin-status.error{color:#ff8585}
+.admin-status.success{color:#6de0a8}
+.admin-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}
+.admin-count{background:#0b1424;border-radius:8px;padding:10px;text-align:center}
+.admin-count strong{display:block;font-size:20px;color:#e4b84f}
+.admin-count span{font-size:10px;color:#aebbd1}
 @media(max-width:420px){
  body{padding:12px}
  .stats{gap:6px}
@@ -92,6 +114,7 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
  .sport-grid{grid-template-columns:1fr 1fr}
  .fixture-teams{grid-template-columns:1fr 28px 1fr}
  .auth-panel{margin:25px auto}
+ .admin-tabs{grid-template-columns:1fr 1fr}
 }
 </style>
 </head>
@@ -131,6 +154,31 @@ hr{border:0;border-top:1px solid #263550;margin:15px 0}
  </div>
  <button id="logoutButton" class="secondary logout-button">LOG OUT</button>
 </div>
+
+<!-- ADMIN DASHBOARD: ONLY VISIBLE TO ADMIN ACCOUNTS -->
+<section id="adminDashboard" class="panel admin-panel hidden">
+ <div class="admin-heading">
+  <h3>ADMIN DASHBOARD</h3>
+  <button id="refreshUsersButton" class="secondary">REFRESH USERS</button>
+ </div>
+ <p class="small">Manage registration requests and control who can access the scanner.</p>
+
+ <div class="admin-counts">
+  <div class="admin-count"><strong id="pendingCount">0</strong><span>PENDING</span></div>
+  <div class="admin-count"><strong id="approvedCount">0</strong><span>APPROVED</span></div>
+  <div class="admin-count"><strong id="rejectedCount">0</strong><span>REJECTED</span></div>
+ </div>
+
+ <div class="admin-tabs">
+  <button type="button" class="active" data-admin-tab="pending">PENDING</button>
+  <button type="button" data-admin-tab="approved">APPROVED</button>
+  <button type="button" data-admin-tab="rejected">REJECTED</button>
+  <button type="button" data-admin-tab="all">ALL USERS</button>
+ </div>
+
+ <div id="adminStatus" class="admin-status">Loading registered accounts...</div>
+ <div id="adminUsersList"></div>
+</section>
 
 <h1>SIAW DUPLICATE SCANNER</h1>
 <div class="sub">SPORTYBET GHANA FIXTURE SCANNER · Direct catalogue source</div>
@@ -222,9 +270,7 @@ Fixture discovery and comparison only
 <script>
 "use strict";
 
-/* Supabase configuration.
-   The publishable key is split to avoid Netlify detecting its complete
-   value as a literal secret in the HTML source. */
+/* SUPABASE CONFIGURATION */
 const SUPABASE_URL = "https://yuhhssifvfwtnixecioh.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY =
  "sb_publishable_" +
@@ -270,6 +316,7 @@ const logoutButton = $("logoutButton");
 const authStatus = $("authStatus");
 
 let currentSession = null;
+let currentProfile = null;
 let latestData = null;
 let currentVerified = [];
 let currentPotential = [];
@@ -283,17 +330,27 @@ function showAuthStatus(message,type="") {
 
 function showLogin() {
  currentSession = null;
+ currentProfile = null;
  appShell.classList.add("hidden");
  loginScreen.classList.remove("hidden");
  $("accountEmail").textContent = "";
  $("results").classList.add("hidden");
+ $("adminDashboard").classList.add("hidden");
 }
 
-function showScanner(session) {
+function showScanner(session,profile) {
  currentSession = session;
+ currentProfile = profile;
  loginScreen.classList.add("hidden");
  appShell.classList.remove("hidden");
  $("accountEmail").textContent = session.user.email || "Signed-in account";
+
+ if(profile.role === "admin") {
+  $("adminDashboard").classList.remove("hidden");
+  loadAdminUsers();
+ } else {
+  $("adminDashboard").classList.add("hidden");
+ }
 }
 
 /* LOGIN AND ACCOUNT APPROVAL */
@@ -340,7 +397,7 @@ async function checkApprovedAccount(session) {
    return false;
   }
 
-  showScanner(session);
+  showScanner(session,profile);
   return true;
 
  } catch(error) {
@@ -455,6 +512,211 @@ supabaseClient.auth.onAuthStateChange((event,session) => {
   currentSession = session;
  }
 });
+
+/* ADMIN DASHBOARD */
+
+let adminUsers = [];
+let currentAdminTab = "pending";
+
+function setAdminStatus(message,type="") {
+ const element = $("adminStatus");
+ element.textContent = message;
+ element.className = "admin-status";
+ if(type) element.classList.add(type);
+}
+
+function adminDate(value) {
+ if(!value) return "Date unavailable";
+ const date = new Date(value);
+ if(Number.isNaN(date.getTime())) return "Date unavailable";
+ return date.toLocaleString("en-GB",{
+  timeZone:"Africa/Accra",
+  day:"2-digit",
+  month:"short",
+  year:"numeric",
+  hour:"2-digit",
+  minute:"2-digit"
+ });
+}
+
+function updateAdminCounts() {
+ $("pendingCount").textContent =
+  adminUsers.filter(user => user.approval_status === "pending").length;
+ $("approvedCount").textContent =
+  adminUsers.filter(user => user.approval_status === "approved").length;
+ $("rejectedCount").textContent =
+  adminUsers.filter(user => user.approval_status === "rejected").length;
+}
+
+function renderAdminUsers() {
+ const list = $("adminUsersList");
+
+ const filtered = adminUsers.filter(user => {
+  if(currentAdminTab === "all") return true;
+  return user.approval_status === currentAdminTab;
+ });
+
+ if(!filtered.length) {
+  list.innerHTML = `<div class="empty">No ${escapeHTML(currentAdminTab)} accounts found.</div>`;
+  return;
+ }
+
+ list.innerHTML = filtered.map(user => {
+  const status = user.approval_status || "unknown";
+  const email = user.email || "Email not available";
+  const isSelf = currentSession &&
+   user.id === currentSession.user.id;
+
+  return `
+   <article class="admin-user">
+    <div class="admin-user-email">${escapeHTML(email)}</div>
+    <div class="admin-user-meta">
+     Account status: <strong>${escapeHTML(status.toUpperCase())}</strong><br>
+     Role: ${escapeHTML(user.role || "user")}<br>
+     Registered: ${escapeHTML(adminDate(user.created_at))}<br>
+     User ID: ${escapeHTML(user.id)}
+    </div>
+    ${isSelf ? `<div class="small">This is your administrator account.</div>` : `
+     <div class="admin-user-actions">
+      ${status !== "approved" ? `
+       <button type="button" class="approve-button"
+        data-user-action="approve" data-user-id="${escapeHTML(user.id)}">
+        APPROVE
+       </button>` : ""}
+      ${status !== "rejected" ? `
+       <button type="button" class="danger"
+        data-user-action="reject" data-user-id="${escapeHTML(user.id)}">
+        REJECT
+       </button>` : ""}
+     </div>
+    `}
+   </article>
+  `;
+ }).join("");
+}
+
+async function loadAdminUsers() {
+ if(!currentSession || !currentProfile ||
+    currentProfile.role !== "admin") {
+  $("adminDashboard").classList.add("hidden");
+  return;
+ }
+
+ const refreshButton = $("refreshUsersButton");
+ refreshButton.disabled = true;
+ refreshButton.textContent = "LOADING...";
+ setAdminStatus("Loading registered accounts...");
+
+ try {
+  const {data,error} = await supabaseClient
+   .from("profiles")
+   .select("id,email,role,approval_status,created_at")
+   .order("created_at",{ascending:false});
+
+  if(error) throw error;
+
+  adminUsers = Array.isArray(data) ? data : [];
+  updateAdminCounts();
+  renderAdminUsers();
+  setAdminStatus(
+   `${adminUsers.length} registered account(s) loaded.`,
+   "success"
+  );
+
+ } catch(error) {
+  console.error("Admin user loading error:",error);
+  adminUsers = [];
+  updateAdminCounts();
+  $("adminUsersList").innerHTML =
+   `<div class="empty">Unable to load registered accounts. Check the profiles table permissions and confirm that the admin SELECT policy is enabled.</div>`;
+  setAdminStatus(
+   error.message || "Could not load registered accounts.",
+   "error"
+  );
+ } finally {
+  refreshButton.disabled = false;
+  refreshButton.textContent = "REFRESH USERS";
+ }
+}
+
+async function changeUserApproval(userId,action) {
+ if(!currentSession || !currentProfile ||
+    currentProfile.role !== "admin") {
+  setAdminStatus("Administrator access is required.","error");
+  return;
+ }
+
+ const user = adminUsers.find(item => item.id === userId);
+ if(!user) {
+  setAdminStatus("This account could not be found. Refresh the list.","error");
+  return;
+ }
+
+ const actionText = action === "approve" ? "approve" : "reject";
+
+ if(!confirm(`Are you sure you want to ${actionText} ${user.email || "this account"}?`)) {
+  return;
+ }
+
+ const buttons = Array.from(
+  document.querySelectorAll("[data-user-action]")
+ );
+ buttons.forEach(button => button.disabled = true);
+
+ setAdminStatus(
+  `${actionText.charAt(0).toUpperCase()+actionText.slice(1)}ing account...`
+ );
+
+ try {
+  const functionName =
+   action === "approve" ? "approve_user" : "reject_user";
+
+  const {data,error} = await supabaseClient.rpc(functionName,{
+   target_user_id:userId
+  });
+
+  if(error) throw error;
+
+  console.log("Admin action result:",data);
+
+  setAdminStatus(
+   `Account ${actionText} action completed. Refreshing account list...`,
+   "success"
+  );
+
+  await loadAdminUsers();
+
+ } catch(error) {
+  console.error("Account approval action failed:",error);
+  setAdminStatus(
+   error.message || `Could not ${actionText} this account. Check the Supabase RPC function and permissions.`,
+   "error"
+  );
+  buttons.forEach(button => button.disabled = false);
+ }
+}
+
+document.querySelectorAll("[data-admin-tab]").forEach(button => {
+ button.addEventListener("click",() => {
+  currentAdminTab = button.dataset.adminTab;
+  document.querySelectorAll("[data-admin-tab]").forEach(tab => {
+   tab.classList.toggle("active",tab === button);
+  });
+  renderAdminUsers();
+ });
+});
+
+$("adminUsersList").addEventListener("click",event => {
+ const button = event.target.closest("[data-user-action]");
+ if(!button) return;
+
+ changeUserApproval(
+  button.dataset.userId,
+  button.dataset.userAction
+ );
+});
+
+$("refreshUsersButton").addEventListener("click",loadAdminUsers);
 
 /* SCANNER SETUP */
 
