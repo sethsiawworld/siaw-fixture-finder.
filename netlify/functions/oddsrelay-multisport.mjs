@@ -1,3 +1,4 @@
+
 import { connectLambda, getStore } from "@netlify/blobs";
 
 const SPORTYBET_URL =
@@ -758,7 +759,9 @@ async function loadCatalogue() {
   })();
 
   return await cataloguePromise;
-}/* -------------------------------------------------------
+}
+
+/* -------------------------------------------------------
    ROLLING HISTORICAL FIXTURE ARCHIVE
 ------------------------------------------------------- */
 
@@ -1011,7 +1014,16 @@ async function readHistoricalArchives(
   };
 }
 
-async function refreshHistoricalArchives(event, date, sports) {
+/* -------------------------------------------------------
+   HISTORICAL ARCHIVE REFRESH
+------------------------------------------------------- */
+
+async function refreshHistoricalArchives(
+  event,
+  date,
+  sports,
+  accessToken
+) {
   if (!sports.length) {
     return {
       attempted: false,
@@ -1034,7 +1046,8 @@ async function refreshHistoricalArchives(event, date, sports) {
   const response = await fetch(url.toString(), {
     method: "GET",
     headers: {
-      "Accept": "application/json"
+      "Accept": "application/json",
+      Authorization: `Bearer ${accessToken}`
     },
     signal: AbortSignal.timeout(
       HISTORICAL_REFRESH_TIMEOUT_MS
@@ -1566,7 +1579,9 @@ function compareTeamNames(firstName, secondName, competition) {
     score: Math.min(1, score),
     method
   };
-}/* -------------------------------------------------------
+}
+
+/* -------------------------------------------------------
    COMPETITION AND FIXTURE COMPARISON
 ------------------------------------------------------- */
 
@@ -2227,6 +2242,201 @@ function jsonResponse(statusCode, body) {
 }
 
 /* -------------------------------------------------------
+   SUPABASE AUTHORIZATION
+------------------------------------------------------- */
+
+async function authorizeRequest(event) {
+  const headers = event?.headers || {};
+
+  const authorization =
+    headers.authorization ||
+    headers.Authorization ||
+    "";
+
+  const match = String(authorization).match(/^Bearer\s+(.+)$/i);
+  const accessToken = match?.[1]?.trim();
+
+  if (!accessToken) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "A valid login session is required."
+      })
+    };
+  }
+
+  const supabaseUrl = String(
+    process.env.SUPABASE_URL || ""
+  ).replace(/\/+$/, "");
+
+  const publishableKey = String(
+    process.env.SUPABASE_PUBLISHABLE_KEY || ""
+  ).trim();
+
+  if (!supabaseUrl || !publishableKey) {
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Authentication is not configured on the server."
+      })
+    };
+  }
+
+  let userResponse;
+
+  try {
+    userResponse = await fetch(
+      `${supabaseUrl}/auth/v1/user`,
+      {
+        method: "GET",
+        headers: {
+          apikey: publishableKey,
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json"
+        },
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Could not verify the login session. Please try again."
+      })
+    };
+  }
+
+  if (!userResponse.ok) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "Your login session is invalid or has expired. Please sign in again."
+      })
+    };
+  }
+
+  let user;
+
+  try {
+    user = await userResponse.json();
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "The login session could not be verified."
+      })
+    };
+  }
+
+  if (!user?.id) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: "The login session could not be verified."
+      })
+    };
+  }
+
+  const profileUrl = new URL(
+    `${supabaseUrl}/rest/v1/profiles`
+  );
+
+  profileUrl.searchParams.set("id", `eq.${user.id}`);
+  profileUrl.searchParams.set(
+    "select",
+    "id,role,approval_status"
+  );
+
+  let profileResponse;
+
+  try {
+    profileResponse = await fetch(profileUrl.toString(), {
+      method: "GET",
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json"
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: "Could not verify your account approval. Please try again."
+      })
+    };
+  }
+
+  if (!profileResponse.ok) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: "Your account profile could not be verified."
+      })
+    };
+  }
+
+  let profiles;
+
+  try {
+    profiles = await profileResponse.json();
+  } catch {
+    profiles = [];
+  }
+
+  const profile = Array.isArray(profiles)
+    ? profiles[0]
+    : null;
+
+  if (!profile || String(profile.id) !== String(user.id)) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: "Your account profile is not available."
+      })
+    };
+  }
+
+  const role = String(profile.role || "").toLowerCase();
+  const approvalStatus = String(
+    profile.approval_status || ""
+  ).toLowerCase();
+
+  if (
+    !["user", "admin"].includes(role) ||
+    approvalStatus !== "approved"
+  ) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: "Your account has not been approved to use the scanner."
+      })
+    };
+  }
+
+  return {
+    ok: true,
+    accessToken,
+    user: {
+      id: user.id,
+      role,
+      approval_status: approvalStatus
+    }
+  };
+}
+
+/* -------------------------------------------------------
    MAIN SCANNER
 ------------------------------------------------------- */
 
@@ -2242,6 +2452,20 @@ export const handler = async event => {
   }
 
   try {
+    /* -----------------------------------------------
+       VERIFY LOGIN AND ACCOUNT APPROVAL
+    ----------------------------------------------- */
+
+    stage = "verifying Supabase login and account approval";
+
+    const authorization = await authorizeRequest(event);
+
+    if (!authorization.ok) {
+      return authorization.response;
+    }
+
+    const accessToken = authorization.accessToken;
+
     stage = "reading request";
 
     const body = JSON.parse(event.body || "{}");
@@ -2381,7 +2605,8 @@ export const handler = async event => {
         refresh = await refreshHistoricalArchives(
           event,
           date,
-          archiveRead.missing
+          archiveRead.missing,
+          accessToken
         );
       } catch (error) {
         refresh = {
